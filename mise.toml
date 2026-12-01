@@ -1,0 +1,25 @@
+# Окружение forge — самостоятельного репозитория внутри projects/ зонтика.
+# Инструменты наследуются из mise.toml зонтика (mise поднимается по каталогам);
+# здесь только задачи самого проекта.
+
+[tasks.init-tessera-rules]
+description = "Подключить правила tessera: минимальный состав (без formular и mattpocock-skills)"
+run = "curl -fsSL https://raw.githubusercontent.com/united-software-platform/tessera/main/scripts/install.sh | bash -s -- --components tessera --scope project --rules all --yes"
+
+[tasks.openspec-init]
+description = "Развернуть инструменты SDD: openspec init (--scope project; --tools <харнес|all|none> — умолчание claude, напр. --tools zcode или --tools claude,zcode)"
+run = """
+scope=project
+tools=claude
+passthrough=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --scope) scope="$2"; shift 2 ;;
+        --scope=*) scope="${1#--scope=}"; shift ;;
+        --tools) tools="$2"; shift 2 ;;
+        --tools=*) tools="${1#--tools=}"; shift ;;
+        *) passthrough="$passthrough $1"; shift ;;
+    esac
+done
+openspec init --scope "$scope" --tools "$tools" --language ru $passthrough
+"""
