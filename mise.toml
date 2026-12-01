@@ -6,6 +6,10 @@
 description = "Подключить правила tessera: минимальный состав (без formular и mattpocock-skills)"
 run = "curl -fsSL https://raw.githubusercontent.com/united-software-platform/tessera/main/scripts/install.sh | bash -s -- --components tessera --scope project --rules all --yes"
 
+[tasks.init-mattpocock-skills]
+description = "Установить навыки mattpocock/skills в проект: симлинки в .agents/skills (ZCode, Codex, Gemini CLI, OpenCode) и .claude/skills (при наличии .claude); свой каталог — --skills-dir <путь>, снятие — --uninstall"
+run = 'bash scripts/install-mattpocock-skills.sh "$@"'
+
 [tasks.openspec-init]
 description = "Развернуть инструменты SDD: openspec init (--scope project; --tools <харнес|all|none> — умолчание claude, напр. --tools zcode или --tools claude,zcode)"
 run = """
