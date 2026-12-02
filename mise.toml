@@ -1,6 +1,20 @@
 # Окружение forge — самостоятельного репозитория внутри projects/ зонтика.
-# Инструменты наследуются из mise.toml зонтика (mise поднимается по каталогам);
-# здесь только задачи самого проекта.
+# Общие инструменты наследуются из mise.toml зонтика (mise поднимается по каталогам);
+# здесь закреплены инструменты и задачи самого проекта.
+
+[tools]
+buf = "1.75.0"
+
+[tasks.model-check]
+description = "Проверить носитель Модели данных: buf lint и buf build на модуле proto/; пустой модуль — сообщение и код 0"
+run = """
+proto_files="$(find proto -name '*.proto')"
+if [ -z "$proto_files" ]; then
+    echo "Модуль proto/ пуст — proto-файлов нет, проверять нечего."
+    exit 0
+fi
+buf lint && buf build
+"""
 
 [tasks.init-tessera-rules]
 description = "Подключить правила tessera: минимальный состав (без formular и mattpocock-skills)"
