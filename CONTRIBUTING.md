@@ -22,10 +22,15 @@
 | `mise.toml` | задачи и инструменты проекта: `buf`, `node`, `liquibase`, `java`, установка правил, навыков, SDD, вывод данных наката |
 | `buf.yaml` | конфигурация `buf`: модуль, зависимости, наборы правил |
 | `proto/` | модуль носителя Модели данных; `buf.lock` появится вместе с первым proto-файлом |
-| `package.json`, `package-lock.json` | зависимости Инструмента «Вывод данных наката»: рантайм `yaml`, проверка типов `typescript` и `@types/node`, тестовый клиент `pg` |
+| `package.json`, `package-lock.json` | зависимости Инструментов forge: рантайм `yaml` и `pg`, проверка типов `typescript` и `@types/node` |
 | `tsconfig.json` | проверка типов `tsc --noEmit` для TypeScript без сборки |
-| `src/apply-data-output/` | код Инструмента: `domain/`, `application/`, `infrastructure/` и `cli.ts` |
+| `src/data-model/` | общий код Модели данных: домен MVP-минимума, чтение модели и конфигурации целей |
+| `src/target-dictionary/` | прямой словарь типов: тип Атрибута → тип колонки PostgreSQL и тип поля OpenSearch |
+| `src/apply-data-output/` | код Инструмента «Вывод данных наката»: `application/`, `infrastructure/` и `cli.ts` |
+| `src/db-model-verification/` | код Инструмента «Сверка Модели из базы данных с черновиком»: `domain/`, `application/`, `infrastructure/` и `cli.ts` |
 | `tests/apply-data-output/` | учебный проект, случаи ошибок, фикстуры, эталоны и тесты |
+| `tests/db-model-verification/` | фикстуры каталога PostgreSQL и `_mapping`, тесты сверки и проверка «рабочая» |
+| `tests/support/` | общий модуль тестов: накат учебного проекта к службам и уборка |
 | `liquibase.json` | манифест пакетов Liquibase для PostgreSQL (LPM) |
 | `liquibase_libs/`, `node_modules/` | ставятся задачей `model-apply-data-setup`, git-ignored |
 | `scripts/` | скрипты установки (mattpocock/skills) |
@@ -94,6 +99,24 @@ mise run model-apply-data-check
 mise run model-apply-data -- tests/apply-data-output/project
 ```
 
+Проверка Инструмента сверки «Сверка Модели из базы данных с черновиком» — типы
+(`tsc --noEmit`), юнит-тесты на фикстурах каталога PostgreSQL и `_mapping`
+и доказательство «рабочая»: учебная модель накатывается в пустые службы,
+сверка обеих целей даёт код 0, внесённый дрейф — код 1 с отчётом ровно
+о внесённом, затем созданное убирается:
+
+```bash
+mise run model-db-verify-check
+```
+
+Сверка для моделируемого проекта — один запуск, одна цель (`postgresql`
+или `opensearch`); несекретные координаты — аргументами, секреты — переменными
+окружения:
+
+```bash
+mise run model-db-verify -- tests/apply-data-output/project --target postgresql --database check
+```
+
 ---
 
 ## Правила и процесс
@@ -137,3 +160,4 @@ fix/<код>-<номер>-<slug>       исправление           fix/FRGT
 | 1.0.0 | 2026-12-02 | Запрос пользователя: создать краткий CONTRIBUTING | ZCode | GLM-5.3-Flash | Начальное создание: устройство репозитория, настройка окружения под харнес (mise-задачи, каталоги навыков, --skills-dir), проверки, правила и процесс — шаблон имён веток feature/fix, формат коммитов и ссылки кодами правил |
 | 1.0.1 | 2026-12-03 | FRGT-004 | ZCode | GLM-5.3 | Устройство репозитория: `mise.toml` описан как задачи и инструменты проекта, добавлены строки `buf.yaml` и `proto/`; раздел «Проверки» — команда `mise run model-check` вместо абзаца об отсутствии автоматических проверок |
 | 1.1.0 | 2026-12-03 | FRGT-007 | ZCode | GLM-5.3 | Устройство репозитория дополнено кодом Инструмента «Вывод данных наката»: `package.json`, `tsconfig.json`, `src/apply-data-output/`, `tests/apply-data-output/`, `liquibase.json`, git-ignored `liquibase_libs/` и `node_modules/`; в «Проверках» — команды `model-apply-data-setup`, `env-up` + `model-apply-data-check`, `model-apply-data`; отмечено поведение LPM при первом вызове и предусловие Java |
+| 1.2.0 | 2026-12-04 | FRGT-008 | ZCode | GLM-5.3 | Устройство репозитория дополнено модулями `src/data-model/`, `src/target-dictionary/`, `src/db-model-verification/`, `tests/db-model-verification/` и `tests/support/`; строка `package.json` переписана под зависимости обоих Инструментов (`pg` — рантайм); в «Проверках» — команды `model-db-verify-check` и `model-db-verify` с порядком аргументов |

@@ -1,0 +1,9 @@
+[
+  {
+    "table_name": "order",
+    "column_name": "customer_id",
+    "referenced_table": "customer",
+    "referenced_column": "id",
+    "column_count": 1
+  }
+]

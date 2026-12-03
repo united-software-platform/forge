@@ -8,10 +8,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DirectoryResultWriter } from '../../src/apply-data-output/infrastructure/result-writer.ts';
 import { ApplyDataOutputUseCase } from '../../src/apply-data-output/application/apply-data-output-use-case.ts';
-import type { ModelReader, ModelReadResult } from '../../src/apply-data-output/application/contracts.ts';
+import type { ModelReader, ModelReadResult } from '../../src/data-model/application/contracts.ts';
 import { LiquibaseChangelogAdapter } from '../../src/apply-data-output/infrastructure/liquibase/adapter.ts';
 import { OpensearchIndexAdapter } from '../../src/apply-data-output/infrastructure/opensearch/adapter.ts';
-import type { ModelSource } from '../../src/apply-data-output/domain/source.ts';
+import type { ModelSource } from '../../src/data-model/domain/source.ts';
 
 function sourceWithEntities(names: string[]): ModelSource {
   return {

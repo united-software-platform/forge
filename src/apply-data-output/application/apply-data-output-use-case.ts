@@ -2,11 +2,10 @@
 // прочитать модель и конфигурацию, применить правила, для каждой цели получить
 // файлы у адаптера и записать их через порт записи [CLAR-012..013].
 
-import { buildModel } from '../domain/rules.ts';
-import type { Violation } from '../domain/violation.ts';
+import { buildModel } from '../../data-model/domain/rules.ts';
+import type { Violation } from '../../data-model/domain/violation.ts';
+import type { ConfigReader, ModelReader } from '../../data-model/application/contracts.ts';
 import type {
-  ConfigReader,
-  ModelReader,
   OpensearchTargetAdapter,
   PostgresqlTargetAdapter,
   ResultFile,

@@ -1,0 +1,56 @@
+{
+  "forge_fix_order": {
+    "mappings": {
+      "properties": {
+        "created_at": {
+          "type": "date"
+        },
+        "customer_id": {
+          "type": "keyword"
+        },
+        "id": {
+          "type": "keyword"
+        },
+        "note": {
+          "type": "text",
+          "fields": {
+            "keyword": {
+              "type": "keyword"
+            }
+          }
+        },
+        "status": {
+          "type": "keyword"
+        }
+      }
+    }
+  },
+  "forge_fix_customer": {
+    "mappings": {
+      "properties": {
+        "birth_date": {
+          "type": "date"
+        },
+        "id": {
+          "type": "keyword"
+        },
+        "name": {
+          "type": "text",
+          "fields": {
+            "keyword": {
+              "type": "keyword"
+            }
+          }
+        },
+        "note": {
+          "type": "text",
+          "fields": {
+            "keyword": {
+              "type": "keyword"
+            }
+          }
+        }
+      }
+    }
+  }
+}

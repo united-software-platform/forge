@@ -9,12 +9,11 @@ import type {
   ConfigReader,
   ModelReadResult,
   ModelReader,
-  ResultFile,
-  ResultWriter,
-} from '../../src/apply-data-output/application/contracts.ts';
+} from '../../src/data-model/application/contracts.ts';
+import type { ResultFile, ResultWriter } from '../../src/apply-data-output/application/contracts.ts';
 import { LiquibaseChangelogAdapter } from '../../src/apply-data-output/infrastructure/liquibase/adapter.ts';
 import { OpensearchIndexAdapter } from '../../src/apply-data-output/infrastructure/opensearch/adapter.ts';
-import type { ModelSource } from '../../src/apply-data-output/domain/source.ts';
+import type { ModelSource } from '../../src/data-model/domain/source.ts';
 
 function cleanSource(): ModelSource {
   return {

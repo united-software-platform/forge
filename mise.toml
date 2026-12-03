@@ -39,6 +39,14 @@ run = "node src/apply-data-output/cli.ts"
 description = "Проверить вывод данных наката: tsc --noEmit, node --test, затем доказательство «рабочая» на службах окружения PostgreSQL и OpenSearch (env-up)"
 run = "npx tsc --noEmit && node --test tests/apply-data-output/ && node tests/apply-data-output/working-check.ts"
 
+[tasks.model-db-verify]
+description = "Сверить Модель из базы данных с черновиком: node src/db-model-verification/cli.ts; аргумент после -- задаёт каталог моделируемого проекта, далее --target postgresql|opensearch и координаты"
+run = "node src/db-model-verification/cli.ts"
+
+[tasks.model-db-verify-check]
+description = "Проверить сверку Модели из базы данных: tsc --noEmit, node --test, затем доказательство «рабочая» на службах окружения PostgreSQL и OpenSearch (env-up)"
+run = "npx tsc --noEmit && node --test tests/db-model-verification/ && node tests/db-model-verification/working-check.ts"
+
 [tasks.openspec-init]
 description = "Развернуть инструменты SDD: openspec init (--scope project; --tools <харнес|all|none> — умолчание claude, напр. --tools zcode или --tools claude,zcode)"
 run = """

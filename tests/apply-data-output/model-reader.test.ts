@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
-import { BufModelReader } from '../../src/apply-data-output/infrastructure/buf-model-reader.ts';
+import { BufModelReader } from '../../src/data-model/infrastructure/buf-model-reader.ts';
 
 const projectDir = join(import.meta.dirname, 'project');
 

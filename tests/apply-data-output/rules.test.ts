@@ -4,15 +4,15 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildModel } from '../../src/apply-data-output/domain/rules.ts';
-import { toSnakeCase } from '../../src/apply-data-output/domain/naming.ts';
+import { buildModel } from '../../src/data-model/domain/rules.ts';
+import { toSnakeCase } from '../../src/data-model/domain/naming.ts';
 import type {
   ModelSource,
   SourceEnum,
   SourceField,
   SourceFile,
   SourceMessage,
-} from '../../src/apply-data-output/domain/source.ts';
+} from '../../src/data-model/domain/source.ts';
 
 const PKG = 'case';
 
@@ -70,8 +70,8 @@ function modelOf(messages: SourceMessage[], enums: SourceEnum[] = []) {
 }
 
 test('словарь: каждый тип даёт типы PostgreSQL и OpenSearch из спеки', async () => {
-  const { postgresColumnType } = await import('../../src/apply-data-output/infrastructure/liquibase/adapter.ts');
-  const { opensearchPropertyType } = await import('../../src/apply-data-output/infrastructure/opensearch/adapter.ts');
+  const { postgresColumnType } = await import('../../src/target-dictionary/postgresql.ts');
+  const { opensearchPropertyType } = await import('../../src/target-dictionary/opensearch.ts');
   const enumTypes = new Map([['case.OrderStatus', 'order_status']]);
 
   const cases: [string, unknown, string, unknown][] = [

@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { ForgeConfigReader } from '../../src/apply-data-output/infrastructure/forge-config-reader.ts';
+import { ForgeConfigReader } from '../../src/data-model/infrastructure/forge-config-reader.ts';
 
 async function withConfig(content: string | null): Promise<string> {
   const dir = await mkdtemp();

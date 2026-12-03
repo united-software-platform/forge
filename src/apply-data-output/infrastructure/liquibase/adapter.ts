@@ -7,34 +7,9 @@ import type {
   PostgresqlTargetAdapter,
   ResultFile,
 } from '../../application/contracts.ts';
-import type { AttributeType, DomainModel } from '../../domain/model.ts';
-import { toSnakeCase } from '../../domain/naming.ts';
-
-/** Отображение типа словаря в тип колонки PostgreSQL. */
-export function postgresColumnType(type: AttributeType, enumTypeNames: ReadonlyMap<string, string>): string {
-  switch (type.kind) {
-    case 'identifier':
-      return 'uuid';
-    case 'enum':
-      return enumTypeNames.get(type.enumFullName) ?? toSnakeCase(type.enumFullName.split('.').pop() ?? '');
-    case 'scalar':
-      return POSTGRES_SCALARS[type.scalar];
-    case 'timestamp':
-      return 'timestamptz';
-    case 'date':
-      return 'date';
-  }
-}
-
-const POSTGRES_SCALARS: Readonly<Record<string, string>> = {
-  string: 'text',
-  int32: 'integer',
-  int64: 'bigint',
-  float: 'real',
-  double: 'double precision',
-  bool: 'boolean',
-  bytes: 'bytea',
-};
+import type { DomainModel } from '../../../data-model/domain/model.ts';
+import { toSnakeCase } from '../../../data-model/domain/naming.ts';
+import { postgresColumnType } from '../../../target-dictionary/postgresql.ts';
 
 interface ColumnSpec {
   name: string;

@@ -5,8 +5,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { BufModelReader } from '../../src/apply-data-output/infrastructure/buf-model-reader.ts';
-import { buildModel } from '../../src/apply-data-output/domain/rules.ts';
+import { BufModelReader } from '../../src/data-model/infrastructure/buf-model-reader.ts';
+import { buildModel } from '../../src/data-model/domain/rules.ts';
 import { LiquibaseChangelogAdapter } from '../../src/apply-data-output/infrastructure/liquibase/adapter.ts';
 import { OpensearchIndexAdapter } from '../../src/apply-data-output/infrastructure/opensearch/adapter.ts';
 

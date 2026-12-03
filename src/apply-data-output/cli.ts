@@ -4,9 +4,9 @@
 
 import { resolve } from 'node:path';
 import { ApplyDataOutputUseCase } from './application/apply-data-output-use-case.ts';
-import { EnvironmentError } from './application/errors.ts';
-import { BufModelReader } from './infrastructure/buf-model-reader.ts';
-import { ForgeConfigReader } from './infrastructure/forge-config-reader.ts';
+import { EnvironmentError } from '../data-model/application/errors.ts';
+import { BufModelReader } from '../data-model/infrastructure/buf-model-reader.ts';
+import { ForgeConfigReader } from '../data-model/infrastructure/forge-config-reader.ts';
 import { DirectoryResultWriter } from './infrastructure/result-writer.ts';
 import { LiquibaseChangelogAdapter } from './infrastructure/liquibase/adapter.ts';
 import { OpensearchIndexAdapter } from './infrastructure/opensearch/adapter.ts';

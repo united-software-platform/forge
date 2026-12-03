@@ -1,0 +1,20 @@
+[
+  {
+    "table_name": "customer",
+    "column_name": "id",
+    "position": "1",
+    "column_count": 1
+  },
+  {
+    "table_name": "databasechangeloglock",
+    "column_name": "id",
+    "position": "1",
+    "column_count": 1
+  },
+  {
+    "table_name": "order",
+    "column_name": "id",
+    "position": "1",
+    "column_count": 1
+  }
+]

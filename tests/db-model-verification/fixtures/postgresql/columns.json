@@ -1,0 +1,164 @@
+[
+  {
+    "table_name": "customer",
+    "column_name": "birth_date",
+    "type_name": "date",
+    "not_null": true
+  },
+  {
+    "table_name": "customer",
+    "column_name": "id",
+    "type_name": "uuid",
+    "not_null": true
+  },
+  {
+    "table_name": "customer",
+    "column_name": "name",
+    "type_name": "text",
+    "not_null": true
+  },
+  {
+    "table_name": "customer",
+    "column_name": "note",
+    "type_name": "text",
+    "not_null": false
+  },
+  {
+    "table_name": "databasechangelog",
+    "column_name": "author",
+    "type_name": "varchar",
+    "not_null": true
+  },
+  {
+    "table_name": "databasechangelog",
+    "column_name": "comments",
+    "type_name": "varchar",
+    "not_null": false
+  },
+  {
+    "table_name": "databasechangelog",
+    "column_name": "contexts",
+    "type_name": "varchar",
+    "not_null": false
+  },
+  {
+    "table_name": "databasechangelog",
+    "column_name": "dateexecuted",
+    "type_name": "timestamp",
+    "not_null": true
+  },
+  {
+    "table_name": "databasechangelog",
+    "column_name": "deployment_id",
+    "type_name": "varchar",
+    "not_null": false
+  },
+  {
+    "table_name": "databasechangelog",
+    "column_name": "description",
+    "type_name": "varchar",
+    "not_null": false
+  },
+  {
+    "table_name": "databasechangelog",
+    "column_name": "exectype",
+    "type_name": "varchar",
+    "not_null": true
+  },
+  {
+    "table_name": "databasechangelog",
+    "column_name": "filename",
+    "type_name": "varchar",
+    "not_null": true
+  },
+  {
+    "table_name": "databasechangelog",
+    "column_name": "id",
+    "type_name": "varchar",
+    "not_null": true
+  },
+  {
+    "table_name": "databasechangelog",
+    "column_name": "labels",
+    "type_name": "varchar",
+    "not_null": false
+  },
+  {
+    "table_name": "databasechangelog",
+    "column_name": "liquibase",
+    "type_name": "varchar",
+    "not_null": false
+  },
+  {
+    "table_name": "databasechangelog",
+    "column_name": "md5sum",
+    "type_name": "varchar",
+    "not_null": false
+  },
+  {
+    "table_name": "databasechangelog",
+    "column_name": "orderexecuted",
+    "type_name": "int4",
+    "not_null": true
+  },
+  {
+    "table_name": "databasechangelog",
+    "column_name": "tag",
+    "type_name": "varchar",
+    "not_null": false
+  },
+  {
+    "table_name": "databasechangeloglock",
+    "column_name": "id",
+    "type_name": "int4",
+    "not_null": true
+  },
+  {
+    "table_name": "databasechangeloglock",
+    "column_name": "locked",
+    "type_name": "bool",
+    "not_null": true
+  },
+  {
+    "table_name": "databasechangeloglock",
+    "column_name": "lockedby",
+    "type_name": "varchar",
+    "not_null": false
+  },
+  {
+    "table_name": "databasechangeloglock",
+    "column_name": "lockgranted",
+    "type_name": "timestamp",
+    "not_null": false
+  },
+  {
+    "table_name": "order",
+    "column_name": "created_at",
+    "type_name": "timestamptz",
+    "not_null": true
+  },
+  {
+    "table_name": "order",
+    "column_name": "customer_id",
+    "type_name": "uuid",
+    "not_null": true
+  },
+  {
+    "table_name": "order",
+    "column_name": "id",
+    "type_name": "uuid",
+    "not_null": true
+  },
+  {
+    "table_name": "order",
+    "column_name": "note",
+    "type_name": "text",
+    "not_null": false
+  },
+  {
+    "table_name": "order",
+    "column_name": "status",
+    "type_name": "order_status",
+    "not_null": true
+  }
+]

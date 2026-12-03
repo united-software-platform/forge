@@ -1,0 +1,10 @@
+[
+  {
+    "type_name": "order_status",
+    "value": "ORDER_STATUS_NEW"
+  },
+  {
+    "type_name": "order_status",
+    "value": "ORDER_STATUS_PAID"
+  }
+]
