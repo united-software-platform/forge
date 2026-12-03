@@ -19,9 +19,15 @@
 
 | Путь | Назначение |
 |------|------------|
-| `mise.toml` | задачи и инструменты проекта: `buf`, установка правил, навыков, SDD |
+| `mise.toml` | задачи и инструменты проекта: `buf`, `node`, `liquibase`, `java`, установка правил, навыков, SDD, вывод данных наката |
 | `buf.yaml` | конфигурация `buf`: модуль, зависимости, наборы правил |
 | `proto/` | модуль носителя Модели данных; `buf.lock` появится вместе с первым proto-файлом |
+| `package.json`, `package-lock.json` | зависимости Инструмента «Вывод данных наката»: рантайм `yaml`, проверка типов `typescript` и `@types/node`, тестовый клиент `pg` |
+| `tsconfig.json` | проверка типов `tsc --noEmit` для TypeScript без сборки |
+| `src/apply-data-output/` | код Инструмента: `domain/`, `application/`, `infrastructure/` и `cli.ts` |
+| `tests/apply-data-output/` | учебный проект, случаи ошибок, фикстуры, эталоны и тесты |
+| `liquibase.json` | манифест пакетов Liquibase для PostgreSQL (LPM) |
+| `liquibase_libs/`, `node_modules/` | ставятся задачей `model-apply-data-setup`, git-ignored |
 | `scripts/` | скрипты установки (mattpocock/skills) |
 | `openspec/` | процесс SDD: спеки и изменения |
 | `AGENTS.md` | точка входа агентов: перечень подключённых правил |
@@ -59,6 +65,33 @@ mise run init-mattpocock-skills --skills-dir .my-harness/skills
 
 ```bash
 mise run model-check
+```
+
+Подготовка окружения Инструмента «Вывод данных наката» — зависимости npm и пакеты Liquibase
+PostgreSQL по манифесту `liquibase.json`. При первом вызове `liquibase lpm` Liquibase сам
+скачивает менеджер LPM в свой каталог установки; пакеты ставятся в `liquibase_libs/`
+корня forge. Для Liquibase нужна Java — закреплена в `mise.toml`, ставится `mise install`:
+
+```bash
+mise run model-apply-data-setup
+```
+
+Проверка Инструмента — типы (`tsc --noEmit`), юнит-тесты (`node --test`) и доказательство
+«рабочая»: выведенные данные наката учебного проекта применяются к пустым PostgreSQL
+и OpenSearch — службам окружения, — прогон убирает за собой созданное и сверяет повторный
+вывод побайтно. Службы поднимаются задачей `env-up` зонтика; при недоступной службе
+проверка падает с её именем:
+
+```bash
+mise run env-up
+mise run model-apply-data-check
+```
+
+Вывод данных наката для моделируемого проекта — каталог проекта аргументом после `--`
+(по умолчанию текущий):
+
+```bash
+mise run model-apply-data -- tests/apply-data-output/project
 ```
 
 ---
@@ -103,3 +136,4 @@ fix/<код>-<номер>-<slug>       исправление           fix/FRGT
 |--------|------|--------|-------|--------|--------------------|
 | 1.0.0 | 2026-12-02 | Запрос пользователя: создать краткий CONTRIBUTING | ZCode | GLM-5.3-Flash | Начальное создание: устройство репозитория, настройка окружения под харнес (mise-задачи, каталоги навыков, --skills-dir), проверки, правила и процесс — шаблон имён веток feature/fix, формат коммитов и ссылки кодами правил |
 | 1.0.1 | 2026-12-03 | FRGT-004 | ZCode | GLM-5.3 | Устройство репозитория: `mise.toml` описан как задачи и инструменты проекта, добавлены строки `buf.yaml` и `proto/`; раздел «Проверки» — команда `mise run model-check` вместо абзаца об отсутствии автоматических проверок |
+| 1.1.0 | 2026-12-03 | FRGT-007 | ZCode | GLM-5.3 | Устройство репозитория дополнено кодом Инструмента «Вывод данных наката»: `package.json`, `tsconfig.json`, `src/apply-data-output/`, `tests/apply-data-output/`, `liquibase.json`, git-ignored `liquibase_libs/` и `node_modules/`; в «Проверках» — команды `model-apply-data-setup`, `env-up` + `model-apply-data-check`, `model-apply-data`; отмечено поведение LPM при первом вызове и предусловие Java |

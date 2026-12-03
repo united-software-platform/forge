@@ -1,0 +1,16 @@
+syntax = "proto3";
+
+package case;
+
+message BarId {
+  string value = 1;
+}
+
+message BazId {
+  string value = 1;
+}
+
+message Baz {
+  BazId id = 1;
+  BarId parent = 2;
+}

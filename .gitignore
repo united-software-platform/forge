@@ -4,3 +4,16 @@
 .claude/
 .tessera/
 .zcode/
+
+# Зависимости npm — ставятся задачей model-apply-data-setup, в репозиторий не идут.
+node_modules/
+
+# Пакеты Liquibase (LPM) — ставятся в liquibase_libs/ по манифесту liquibase.json.
+liquibase_libs/
+
+# Отчёт Liquibase о выполненных changeset — побочный артефакт прогонов обновления.
+databasechangelog.csv
+
+# Каталоги результата вывода данных наката в тестовых проектах —
+# восстанавливаются командой mise run model-apply-data, эталон живёт в expected/.
+tests/**/apply-data/

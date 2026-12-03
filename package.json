@@ -1,0 +1,14 @@
+{
+  "name": "forge",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "yaml": "^2.8.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.0.0",
+    "@types/pg": "^8.23.1",
+    "pg": "^8.23.1",
+    "typescript": "^5.9.0"
+  }
+}

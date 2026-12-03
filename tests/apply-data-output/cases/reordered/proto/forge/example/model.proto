@@ -1,0 +1,35 @@
+syntax = "proto3";
+
+package forge.example;
+
+import "google/protobuf/timestamp.proto";
+import "google/type/date.proto";
+
+message Order {
+  OrderId id = 1;
+  google.protobuf.Timestamp created_at = 5;
+  optional string note = 4;
+  OrderStatus status = 3;
+  CustomerId customer_id = 2;
+}
+
+message CustomerId {
+  string value = 1;
+}
+
+enum OrderStatus {
+  ORDER_STATUS_UNSPECIFIED = 0;
+  ORDER_STATUS_NEW = 1;
+  ORDER_STATUS_PAID = 2;
+}
+
+message Customer {
+  CustomerId id = 1;
+  optional string note = 4;
+  google.type.Date birth_date = 3;
+  string name = 2;
+}
+
+message OrderId {
+  string value = 1;
+}

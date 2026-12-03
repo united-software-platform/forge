@@ -1,0 +1,16 @@
+syntax = "proto3";
+
+package case;
+
+message PaymentId {
+  string value = 1;
+}
+
+message Payment {
+  PaymentId id = 1;
+  string amount = 2;
+  oneof method {
+    string card = 3;
+    string bank_account = 4;
+  }
+}

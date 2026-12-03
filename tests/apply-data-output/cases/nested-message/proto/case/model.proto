@@ -1,0 +1,21 @@
+syntax = "proto3";
+
+package case;
+
+message ItemId {
+  string value = 1;
+}
+
+message BoxId {
+  string value = 1;
+}
+
+message Item {
+  ItemId id = 1;
+  string label = 2;
+}
+
+message Box {
+  BoxId id = 1;
+  Item item = 2;
+}

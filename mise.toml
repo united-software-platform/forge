@@ -27,6 +27,18 @@ run = "curl -fsSL https://raw.githubusercontent.com/united-software-platform/tes
 description = "Установить навыки mattpocock/skills в проект: симлинки в .agents/skills (ZCode, Codex, Gemini CLI, OpenCode) и .claude/skills (при наличии .claude); свой каталог — --skills-dir <путь>, снятие — --uninstall"
 run = 'bash scripts/install-mattpocock-skills.sh "$@"'
 
+[tasks.model-apply-data-setup]
+description = "Подготовить вывод данных наката: npm ci и установка пакетов Liquibase PostgreSQL по манифесту liquibase.json с чистого состояния (при первом вызове liquibase lpm сам скачивает LPM)"
+run = "npm ci && rm -rf liquibase_libs && liquibase lpm install"
+
+[tasks.model-apply-data]
+description = "Вывести данные наката: node src/apply-data-output/cli.ts; аргумент после -- задаёт каталог моделируемого проекта, по умолчанию текущий"
+run = "node src/apply-data-output/cli.ts"
+
+[tasks.model-apply-data-check]
+description = "Проверить вывод данных наката: tsc --noEmit, node --test, затем доказательство «рабочая» на службах окружения PostgreSQL и OpenSearch (env-up)"
+run = "npx tsc --noEmit && node --test tests/apply-data-output/ && node tests/apply-data-output/working-check.ts"
+
 [tasks.openspec-init]
 description = "Развернуть инструменты SDD: openspec init (--scope project; --tools <харнес|all|none> — умолчание claude, напр. --tools zcode или --tools claude,zcode)"
 run = """
