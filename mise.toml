@@ -4,6 +4,9 @@
 
 [tools]
 buf = "1.75.0"
+node = "26.13.1"
+liquibase = "5.0.4"
+java = "temurin-21.0.13.1+2.0.LTS"
 
 [tasks.model-check]
 description = "Проверить носитель Модели данных: buf lint и buf build на модуле proto/; пустой модуль — сообщение и код 0"
