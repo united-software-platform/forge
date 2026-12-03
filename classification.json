@@ -1,0 +1,101 @@
+{
+  "spcf": {
+    "L1_application_domain": [
+      {
+        "id": "DOM-010",
+        "role": "primary",
+        "confidence": 0.7793
+      },
+      {
+        "id": "DOM-008",
+        "role": "secondary",
+        "confidence": 0.7608
+      },
+      {
+        "id": "DOM-011",
+        "role": "secondary",
+        "confidence": 0.7415
+      },
+      {
+        "id": "DOM-006",
+        "role": "secondary",
+        "confidence": 0.7322
+      }
+    ],
+    "L2_activity_subdomain": [
+      {
+        "id": "SUB-018",
+        "role": "primary",
+        "confidence": 0.809
+      },
+      {
+        "id": "SUB-015",
+        "role": "secondary",
+        "confidence": 0.7952
+      },
+      {
+        "id": "SUB-023",
+        "role": "secondary",
+        "confidence": 0.7832
+      },
+      {
+        "id": "SUB-020",
+        "role": "secondary",
+        "confidence": 0.7768
+      }
+    ],
+    "L3_problem_domain": [
+      {
+        "id": "PRB-003",
+        "role": "primary",
+        "confidence": 0.7765
+      },
+      {
+        "id": "PRB-016",
+        "role": "secondary",
+        "confidence": 0.7681
+      },
+      {
+        "id": "PRB-013",
+        "role": "secondary",
+        "confidence": 0.7534
+      },
+      {
+        "id": "PRB-011",
+        "role": "secondary",
+        "confidence": 0.7467
+      }
+    ],
+    "L4_solution_archetype": [
+      {
+        "id": "SOL-014",
+        "role": "primary",
+        "confidence": 0.8086
+      },
+      {
+        "id": "SOL-018",
+        "role": "secondary",
+        "confidence": 0.7892
+      },
+      {
+        "id": "SOL-013",
+        "role": "secondary",
+        "confidence": 0.7721
+      },
+      {
+        "id": "SOL-021",
+        "role": "secondary",
+        "confidence": 0.771
+      }
+    ]
+  },
+  "needs_confirmation": false,
+  "reasons": [],
+  "rationale": "Сопоставление по purpose и значимым фасетам; лучшие кандидаты уровней: Инженерия данных (DOM-010), Моделирование данных (SUB-018), Низкое качество управления данными и их моделями (PRB-003), Система управления моделями данных (SOL-014). Пограничные уровни — объединённые метки: L1_application_domain: Инженерия данных (DOM-010) & Разработка программного обеспечения (DOM-008); L2_activity_subdomain: Моделирование данных (SUB-018) & DevOps (SUB-015); L3_problem_domain: Низкое качество управления данными и их моделями (PRB-003) & Фрагментированная AI-инфраструктура (PRB-016); L4_solution_archetype: Система управления моделями данных (SOL-014) & Платформа CI/CD (SOL-018).",
+  "combined_labels": {
+    "L1_application_domain": "Инженерия данных (DOM-010) & Разработка программного обеспечения (DOM-008)",
+    "L2_activity_subdomain": "Моделирование данных (SUB-018) & DevOps (SUB-015)",
+    "L3_problem_domain": "Низкое качество управления данными и их моделями (PRB-003) & Фрагментированная AI-инфраструктура (PRB-016)",
+    "L4_solution_archetype": "Система управления моделями данных (SOL-014) & Платформа CI/CD (SOL-018)"
+  }
+}
