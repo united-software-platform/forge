@@ -18,6 +18,7 @@ import type {
 /** Поля дескриптора из вывода buf, которые нужны словарю. */
 interface DescriptorField {
   name?: string;
+  number?: number;
   label?: string;
   type?: string;
   typeName?: string;
@@ -37,7 +38,7 @@ interface DescriptorEnum {
   value?: { name?: string; number?: number }[];
 }
 
-interface DescriptorFile {
+export interface DescriptorFile {
   name?: string;
   package?: string;
   messageType?: DescriptorMessage[];
@@ -59,18 +60,8 @@ export class BufModelReader implements ModelReader {
     }
 
     const json = await this.runBufBuild();
-    const image = JSON.parse(json) as { file?: DescriptorFile[] };
-    const files = (image.file ?? [])
-      .filter((f) => this.isModuleFile(f.name ?? ''))
-      .map((f) => this.toSourceFile(f))
-      .sort((a, b) => (a.name < b.name ? -1 : 1));
-
+    const files = parseBufImage(json, this.projectDir).files;
     return { kind: 'module', source: { files } satisfies ModelSource };
-  }
-
-  /** Файл модуля — лежит на диске в proto/ моделируемого проекта. */
-  private isModuleFile(name: string): boolean {
-    return name !== '' && existsSync(join(this.projectDir, 'proto', name));
   }
 
   private runBufBuild(): Promise<string> {
@@ -105,49 +96,62 @@ export class BufModelReader implements ModelReader {
     });
   }
 
-  private toSourceFile(file: DescriptorFile): SourceFile {
-    const pkg = file.package ?? '';
-    const fullNameOf = (name: string): string =>
-      pkg === '' ? name : `${pkg}.${name}`;
-    const lineByPath = buildLineIndex(file);
+}
 
-    const mapEntryTypes = new Set<string>();
-    for (const message of file.messageType ?? []) {
-      collectMapEntries(message, fullNameOf, mapEntryTypes);
-    }
+/** Разбирает образ сборки buf в источник Домена; берутся только файлы модуля. */
+export function parseBufImage(json: string, projectDir: string): ModelSource {
+  const image = JSON.parse(json) as { file?: DescriptorFile[] };
+  const files = (image.file ?? [])
+    .filter((f) => f.name !== '' && existsSync(join(projectDir, 'proto', f.name ?? '')))
+    .map((f) => descriptorToSourceFile(f))
+    .sort((a, b) => (a.name < b.name ? -1 : 1));
+  return { files };
+}
 
-    const messages: SourceMessage[] = (file.messageType ?? []).map(
-      (message, messageIndex) => ({
-        name: message.name ?? '',
-        fullName: fullNameOf(message.name ?? ''),
-        line: lineByPath.get(`4.${messageIndex}`) ?? 0,
-        fields: (message.field ?? []).map((field, fieldIndex) => ({
-          name: field.name ?? '',
-          label: field.label ?? 'LABEL_OPTIONAL',
-          type: field.type ?? 'TYPE_UNKNOWN',
-          typeName: field.typeName,
-          proto3Optional: field.proto3Optional,
-          inOneof: field.oneofIndex !== undefined,
-          mapEntryTarget:
-            field.typeName !== undefined &&
-            mapEntryTypes.has(field.typeName.slice(1)),
-          line: lineByPath.get(`4.${messageIndex}.2.${fieldIndex}`) ?? 0,
-        })),
-      }),
-    );
+/** Дескриптор файла buf в нейтральном исходном типе Домена. */
+export function descriptorToSourceFile(file: DescriptorFile): SourceFile {
+  const pkg = file.package ?? '';
+  const fullNameOf = (name: string): string =>
+    pkg === '' ? name : `${pkg}.${name}`;
+  const lineByPath = buildLineIndex(file);
 
-    const enums: SourceEnum[] = (file.enumType ?? []).map((en, enumIndex) => ({
-      name: en.name ?? '',
-      fullName: fullNameOf(en.name ?? ''),
-      line: lineByPath.get(`5.${enumIndex}`) ?? 0,
-      values: (en.value ?? []).map((value) => ({
-        name: value.name ?? '',
-        number: value.number ?? 0,
-      })),
-    }));
-
-    return { name: file.name ?? '', messages, enums };
+  const mapEntryTypes = new Set<string>();
+  for (const message of file.messageType ?? []) {
+    collectMapEntries(message, fullNameOf, mapEntryTypes);
   }
+
+  const messages: SourceMessage[] = (file.messageType ?? []).map(
+    (message, messageIndex) => ({
+      name: message.name ?? '',
+      fullName: fullNameOf(message.name ?? ''),
+      line: lineByPath.get(`4.${messageIndex}`) ?? 0,
+      fields: (message.field ?? []).map((field, fieldIndex) => ({
+        name: field.name ?? '',
+        number: field.number ?? 0,
+        label: field.label ?? 'LABEL_OPTIONAL',
+        type: field.type ?? 'TYPE_UNKNOWN',
+        typeName: field.typeName,
+        proto3Optional: field.proto3Optional,
+        inOneof: field.oneofIndex !== undefined,
+        mapEntryTarget:
+          field.typeName !== undefined &&
+          mapEntryTypes.has(field.typeName.slice(1)),
+        line: lineByPath.get(`4.${messageIndex}.2.${fieldIndex}`) ?? 0,
+      })),
+    }),
+  );
+
+  const enums: SourceEnum[] = (file.enumType ?? []).map((en, enumIndex) => ({
+    name: en.name ?? '',
+    fullName: fullNameOf(en.name ?? ''),
+    line: lineByPath.get(`5.${enumIndex}`) ?? 0,
+    values: (en.value ?? []).map((value) => ({
+      name: value.name ?? '',
+      number: value.number ?? 0,
+    })),
+  }));
+
+  return { name: file.name ?? '', package: pkg, messages, enums };
 }
 
 /** Индекс путей sourceCodeInfo -> строка объявления (1-based). */
@@ -181,7 +185,7 @@ function collectMapEntries(
   }
 }
 
-async function listProtoFiles(dir: string): Promise<string[]> {
+export async function listProtoFiles(dir: string): Promise<string[]> {
   const entries = await readdir(dir, { withFileTypes: true });
   const found: string[] = [];
   for (const entry of entries) {

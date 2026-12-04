@@ -19,7 +19,7 @@
 
 | Путь | Назначение |
 |------|------------|
-| `mise.toml` | задачи и инструменты проекта: `buf`, `node`, `liquibase`, `java`, установка правил, навыков, SDD, вывод данных наката |
+| `mise.toml` | задачи и инструменты проекта: `buf`, `node`, `liquibase`, `java`, установка правил, навыков, SDD, вывод данных наката, формирование модели, Сверка 1 |
 | `buf.yaml` | конфигурация `buf`: модуль, зависимости, наборы правил |
 | `proto/` | модуль носителя Модели данных; `buf.lock` появится вместе с первым proto-файлом |
 | `package.json`, `package-lock.json` | зависимости Инструментов forge: рантайм `yaml` и `pg`, проверка типов `typescript` и `@types/node` |
@@ -28,8 +28,10 @@
 | `src/target-dictionary/` | прямой словарь типов: тип Атрибута → тип колонки PostgreSQL и тип поля OpenSearch |
 | `src/apply-data-output/` | код Инструмента «Вывод данных наката»: `application/`, `infrastructure/` и `cli.ts` |
 | `src/db-model-verification/` | код Инструмента «Сверка Модели из базы данных с черновиком»: `domain/`, `application/`, `infrastructure/` и `cli.ts` |
+| `src/model-formation/` | код Инструмента формирования модели: `domain/`, `application/`, `infrastructure/` и `cli.ts`; ресурс `infrastructure/scaffold/date.proto` — копия `google/type/date.proto`, приносимая `init` |
 | `tests/apply-data-output/` | учебный проект, случаи ошибок, фикстуры, эталоны и тесты |
 | `tests/db-model-verification/` | фикстуры каталога PostgreSQL и `_mapping`, тесты сверки и проверка «рабочая» |
+| `tests/model-formation/` | тесты плана, сценариев, Сверки 1, записи, init, команды и проверка «рабочая»; временные проекты — в git-ignored `.tmp/` |
 | `tests/support/` | общий модуль тестов: накат учебного проекта к службам и уборка |
 | `liquibase.json` | манифест пакетов Liquibase для PostgreSQL (LPM) |
 | `liquibase_libs/`, `node_modules/` | ставятся задачей `model-apply-data-setup`, git-ignored |
@@ -66,11 +68,36 @@ mise run init-mattpocock-skills --skills-dir .my-harness/skills
 
 ## Проверки
 
-Проверка носителя Модели данных — `buf lint` и `buf build` на модуле `proto/`; пустой модуль проходит с сообщением:
+Сверка 1 черновика — одна команда для каталога моделируемого проекта: `buf lint`,
+компиляция и правила формата Модели данных тем же кодом, что у вывода данных наката
+и Сверки 3; пустой модуль проходит с сообщением:
 
 ```bash
 mise run model-check
 ```
+
+Формирование черновика — команды Инструмента (`init`, `add-entity`, `add-attribute`,
+`add-enum`, `add-enum-value`, `check`); каталог проекта — первый аргумент после `--`,
+по умолчанию текущий. Отказ ничего не записывает: код 1 — причина, код 2 — вызов
+или окружение:
+
+```bash
+mise run model-form -- <каталог> init shop.orders
+mise run model-form -- <каталог> add-entity Customer
+mise run model-form -- <каталог> add-attribute Customer birth_date:Date
+mise run model-form -- <каталог> check
+```
+
+Проверка Инструмента формирования — типы (`tsc --noEmit`), юнит-тесты
+и доказательство «рабочая»: модель учебного проекта строится командами,
+выведенные данные наката совпадают с эталоном байт в байт, повторное построение
+воспроизводится, построенная модель накатывается в пустые службы и проходит
+Сверку 3 по обеим целям, созданное убирается:
+
+```bash
+mise run model-form-check
+```
+`
 
 Подготовка окружения Инструмента «Вывод данных наката» — зависимости npm и пакеты Liquibase
 PostgreSQL по манифесту `liquibase.json`. При первом вызове `liquibase lpm` Liquibase сам
@@ -161,3 +188,4 @@ fix/<код>-<номер>-<slug>       исправление           fix/FRGT
 | 1.0.1 | 2026-12-03 | FRGT-004 | ZCode | GLM-5.3 | Устройство репозитория: `mise.toml` описан как задачи и инструменты проекта, добавлены строки `buf.yaml` и `proto/`; раздел «Проверки» — команда `mise run model-check` вместо абзаца об отсутствии автоматических проверок |
 | 1.1.0 | 2026-12-03 | FRGT-007 | ZCode | GLM-5.3 | Устройство репозитория дополнено кодом Инструмента «Вывод данных наката»: `package.json`, `tsconfig.json`, `src/apply-data-output/`, `tests/apply-data-output/`, `liquibase.json`, git-ignored `liquibase_libs/` и `node_modules/`; в «Проверках» — команды `model-apply-data-setup`, `env-up` + `model-apply-data-check`, `model-apply-data`; отмечено поведение LPM при первом вызове и предусловие Java |
 | 1.2.0 | 2026-12-04 | FRGT-008 | ZCode | GLM-5.3 | Устройство репозитория дополнено модулями `src/data-model/`, `src/target-dictionary/`, `src/db-model-verification/`, `tests/db-model-verification/` и `tests/support/`; строка `package.json` переписана под зависимости обоих Инструментов (`pg` — рантайм); в «Проверках» — команды `model-db-verify-check` и `model-db-verify` с порядком аргументов |
+| 1.3.0 | 2026-12-04 | FRGT-009 | ZCode | GLM-5.3 | Устройство репозитория дополнено модулями `src/model-formation/` (с ресурсом `infrastructure/scaffold/date.proto`) и `tests/model-formation/`, упомянут git-ignored `.tmp/`; в «Проверках» — Сверка 1 командой `model-check` (прежний фрагмент `buf lint && buf build` заменён), команды формирования `model-form` и проверка `model-form-check` |

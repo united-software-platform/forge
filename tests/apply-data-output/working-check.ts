@@ -8,6 +8,7 @@ import {
   applyTrainingProject,
   requireSecrets,
   runOutputTool,
+  trainingProjectDir,
 } from '../support/apply-training-project.ts';
 
 const DATABASE_NAME = 'forge_apply_data_check_lb';
@@ -22,8 +23,8 @@ async function main(): Promise<void> {
   requireSecrets();
 
   // 1. Первый вывод и повторный: те же файлы байт в байт.
-  const firstFiles = await runOutputTool();
-  const secondFiles = await runOutputTool();
+  const firstFiles = await runOutputTool(trainingProjectDir);
+  const secondFiles = await runOutputTool(trainingProjectDir);
   for (const [path, content] of firstFiles) {
     if (secondFiles.get(path) !== content) {
       fail(`Повторный вывод отличается: ${path}`);

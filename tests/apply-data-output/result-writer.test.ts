@@ -18,16 +18,17 @@ function sourceWithEntities(names: string[]): ModelSource {
     files: [
       {
         name: 'case/model.proto',
+        package: 'case',
         messages: [
           ...names.map((name) => ({
             name: `${name}Id`, fullName: `case.${name}Id`, line: 1,
-            fields: [{ name: 'value', label: 'LABEL_OPTIONAL', type: 'TYPE_STRING', inOneof: false, line: 1 }],
+            fields: [{ name: 'value', number: 1, label: 'LABEL_OPTIONAL', type: 'TYPE_STRING', inOneof: false, line: 1 }],
           })),
           ...names.map((name, index) => ({
             name, fullName: `case.${name}`, line: index + 2,
             fields: [
-              { name: 'id', label: 'LABEL_OPTIONAL', type: 'TYPE_MESSAGE', typeName: `.case.${name}Id`, inOneof: false, line: index + 2 },
-              { name: 'title', label: 'LABEL_OPTIONAL', type: 'TYPE_STRING', inOneof: false, line: index + 2 },
+              { name: 'id', number: 1, label: 'LABEL_OPTIONAL', type: 'TYPE_MESSAGE', typeName: `.case.${name}Id`, inOneof: false, line: index + 2 },
+              { name: 'title', number: 2, label: 'LABEL_OPTIONAL', type: 'TYPE_STRING', inOneof: false, line: index + 2 },
             ],
           })),
         ],
@@ -98,16 +99,17 @@ test('при нарушениях каталог не меняется', async (
     files: [
       {
         name: 'case/model.proto',
+        package: 'case',
         messages: [
           {
             name: 'DocId', fullName: 'case.DocId', line: 1,
-            fields: [{ name: 'value', label: 'LABEL_OPTIONAL', type: 'TYPE_STRING', inOneof: false, line: 1 }],
+            fields: [{ name: 'value', number: 1, label: 'LABEL_OPTIONAL', type: 'TYPE_STRING', inOneof: false, line: 1 }],
           },
           {
             name: 'Doc', fullName: 'case.Doc', line: 2,
             fields: [
-              { name: 'id', label: 'LABEL_OPTIONAL', type: 'TYPE_MESSAGE', typeName: '.case.DocId', inOneof: false, line: 3 },
-              { name: 'count', label: 'LABEL_OPTIONAL', type: 'TYPE_UINT32', inOneof: false, line: 4 },
+              { name: 'id', number: 1, label: 'LABEL_OPTIONAL', type: 'TYPE_MESSAGE', typeName: '.case.DocId', inOneof: false, line: 3 },
+              { name: 'count', number: 2, label: 'LABEL_OPTIONAL', type: 'TYPE_UINT32', inOneof: false, line: 4 },
             ],
           },
         ],

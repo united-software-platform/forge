@@ -8,16 +8,17 @@ node = "26.13.1"
 liquibase = "5.0.4"
 java = "temurin-21.0.13.1+2.0.LTS"
 
+[tasks.model-form]
+description = "Формировать черновик командами Инструмента формирования: node src/model-formation/cli.ts; аргументы после -- (каталог проекта, затем команда init|add-entity|add-attribute|add-enum|add-enum-value|check)"
+run = "node src/model-formation/cli.ts"
+
 [tasks.model-check]
-description = "Проверить носитель Модели данных: buf lint и buf build на модуле proto/; пустой модуль — сообщение и код 0"
-run = """
-proto_files="$(find proto -name '*.proto')"
-if [ -z "$proto_files" ]; then
-    echo "Модуль proto/ пуст — proto-файлов нет, проверять нечего."
-    exit 0
-fi
-buf lint && buf build
-"""
+description = "Провести Сверку 1 черновика текущего каталога: lint, компиляция и правила формата Модели данных; пустой модуль — сообщение и код 0"
+run = "node src/model-formation/cli.ts check"
+
+[tasks.model-form-check]
+description = "Проверить Инструмент формирования: tsc --noEmit, node --test, затем доказательство «рабочая» на службах окружения PostgreSQL и OpenSearch (env-up)"
+run = "npx tsc --noEmit && node --test tests/model-formation/ && node tests/model-formation/working-check.ts"
 
 [tasks.init-tessera-rules]
 description = "Подключить правила tessera: минимальный состав (без formular и mattpocock-skills)"

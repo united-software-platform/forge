@@ -4,6 +4,8 @@
 export interface SourceField {
   /** Имя поля proto. */
   readonly name: string;
+  /** Номер поля в сообщении. */
+  readonly number: number;
   /** Метка поля: LABEL_OPTIONAL, LABEL_REPEATED, ... */
   readonly label: string;
   /** Тип поля: TYPE_STRING, TYPE_MESSAGE, ... */
@@ -48,6 +50,8 @@ export interface SourceEnum {
 export interface SourceFile {
   /** Имя файла относительно модуля: forge/example/model.proto. */
   readonly name: string;
+  /** Пакет файла; пустая строка — пакет не объявлен. */
+  readonly package: string;
   readonly messages: readonly SourceMessage[];
   readonly enums: readonly SourceEnum[];
 }

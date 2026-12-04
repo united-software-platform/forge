@@ -10,8 +10,9 @@ import { join, relative, resolve } from 'node:path';
 import pg from 'pg';
 
 const forgeRoot = resolve(import.meta.dirname, '../..');
-const projectDir = join(forgeRoot, 'tests/apply-data-output/project');
-const applyDataDir = join(projectDir, 'apply-data');
+
+/** Учебный проект решения о Выводе данных наката — каталог по умолчанию. */
+export const trainingProjectDir = join(forgeRoot, 'tests/apply-data-output/project');
 
 // Служба OpenSearch окружения отвечает по HTTPS с самоподписанным сертификатом:
 // проверка — локальный тест, валидацию сертификата в её процессе отключаем.
@@ -31,8 +32,8 @@ export function requireSecrets(): void {
   }
 }
 
-/** Запускает Инструмент вывода учебного проекта и возвращает файлы результата. */
-export async function runOutputTool(): Promise<Map<string, string>> {
+/** Запускает Инструмент вывода заданного проекта и возвращает файлы результата. */
+export async function runOutputTool(projectDir: string): Promise<Map<string, string>> {
   const code = await new Promise<number>((resolveCode) => {
     const child = spawn(process.execPath, ['src/apply-data-output/cli.ts', projectDir], {
       cwd: forgeRoot,
@@ -44,6 +45,7 @@ export async function runOutputTool(): Promise<Map<string, string>> {
   if (code !== 0) {
     fail(`Инструмент вывода завершился кодом ${code}`);
   }
+  const applyDataDir = join(projectDir, 'apply-data');
   const files = new Map<string, string>();
   for (const dir of ['postgresql', 'opensearch']) {
     for (const entry of await readdir(join(applyDataDir, dir))) {
@@ -99,12 +101,15 @@ export interface AppliedTrainingProject {
   cleanup(): Promise<void>;
 }
 
-/** Применяет Данные наката учебного проекта к пустым службам окружения. */
+/** Применяет Данные наката проекта к пустым службам окружения; каталог проекта — необязательный, по умолчанию учебный. */
 export async function applyTrainingProject(options: {
   readonly databaseName: string;
   readonly indexPrefix: string;
+  readonly projectDir?: string;
 }): Promise<AppliedTrainingProject> {
-  const files = await runOutputTool();
+  const projectDir = options.projectDir ?? trainingProjectDir;
+  const applyDataDir = join(projectDir, 'apply-data');
+  const files = await runOutputTool(projectDir);
   const config: PgConfig = {
     host: '127.0.0.1',
     port: pgPort(),

@@ -19,6 +19,7 @@ const PKG = 'case';
 function field(name: string, overrides: Partial<SourceField> = {}): SourceField {
   return {
     name,
+    number: 1,
     label: 'LABEL_OPTIONAL',
     type: 'TYPE_STRING',
     inOneof: false,
@@ -61,7 +62,7 @@ function enumMessage(): SourceEnum {
 }
 
 function source(messages: SourceMessage[], enums: SourceEnum[] = []): ModelSource {
-  const file: SourceFile = { name: 'case/model.proto', messages, enums };
+  const file: SourceFile = { name: 'case/model.proto', package: PKG, messages, enums };
   return { files: [file] };
 }
 

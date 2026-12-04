@@ -39,13 +39,14 @@ function cleanSource(): ModelSource {
     files: [
       {
         name: 'case/model.proto',
+        package: 'case',
         messages: [
-          { name: 'DocId', fullName: 'case.DocId', line: 1, fields: [{ name: 'value', label: 'LABEL_OPTIONAL', type: 'TYPE_STRING', inOneof: false, line: 1 }] },
+          { name: 'DocId', fullName: 'case.DocId', line: 1, fields: [{ name: 'value', number: 1, label: 'LABEL_OPTIONAL', type: 'TYPE_STRING', inOneof: false, line: 1 }] },
           {
             name: 'Doc', fullName: 'case.Doc', line: 3,
             fields: [
-              { name: 'id', label: 'LABEL_OPTIONAL', type: 'TYPE_MESSAGE', typeName: '.case.DocId', inOneof: false, line: 4 },
-              { name: 'title', label: 'LABEL_OPTIONAL', type: 'TYPE_STRING', inOneof: false, line: 5 },
+              { name: 'id', number: 1, label: 'LABEL_OPTIONAL', type: 'TYPE_MESSAGE', typeName: '.case.DocId', inOneof: false, line: 4 },
+              { name: 'title', number: 2, label: 'LABEL_OPTIONAL', type: 'TYPE_STRING', inOneof: false, line: 5 },
             ],
           },
         ],
@@ -60,13 +61,14 @@ function violatingSource(): ModelSource {
     files: [
       {
         name: 'case/model.proto',
+        package: 'case',
         messages: [
-          { name: 'DocId', fullName: 'case.DocId', line: 1, fields: [{ name: 'value', label: 'LABEL_OPTIONAL', type: 'TYPE_STRING', inOneof: false, line: 1 }] },
+          { name: 'DocId', fullName: 'case.DocId', line: 1, fields: [{ name: 'value', number: 1, label: 'LABEL_OPTIONAL', type: 'TYPE_STRING', inOneof: false, line: 1 }] },
           {
             name: 'Doc', fullName: 'case.Doc', line: 3,
             fields: [
-              { name: 'id', label: 'LABEL_OPTIONAL', type: 'TYPE_MESSAGE', typeName: '.case.DocId', inOneof: false, line: 4 },
-              { name: 'count', label: 'LABEL_OPTIONAL', type: 'TYPE_UINT32', inOneof: false, line: 5 },
+              { name: 'id', number: 1, label: 'LABEL_OPTIONAL', type: 'TYPE_MESSAGE', typeName: '.case.DocId', inOneof: false, line: 4 },
+              { name: 'count', number: 2, label: 'LABEL_OPTIONAL', type: 'TYPE_UINT32', inOneof: false, line: 5 },
             ],
           },
         ],
