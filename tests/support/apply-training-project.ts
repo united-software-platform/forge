@@ -12,7 +12,7 @@ import pg from 'pg';
 const forgeRoot = resolve(import.meta.dirname, '../..');
 
 /** Учебный проект решения о Выводе данных наката — каталог по умолчанию. */
-export const trainingProjectDir = join(forgeRoot, 'tests/apply-data-output/project');
+export const trainingProjectDir = join(forgeRoot, 'tests/support/project');
 
 // Служба OpenSearch окружения отвечает по HTTPS с самоподписанным сертификатом:
 // проверка — локальный тест, валидацию сертификата в её процессе отключаем.
@@ -35,7 +35,7 @@ export function requireSecrets(): void {
 /** Запускает Инструмент вывода заданного проекта и возвращает файлы результата. */
 export async function runOutputTool(projectDir: string): Promise<Map<string, string>> {
   const code = await new Promise<number>((resolveCode) => {
-    const child = spawn(process.execPath, ['src/apply-data-output/cli.ts', projectDir], {
+    const child = spawn(process.execPath, ['src/apply/cli.ts', projectDir], {
       cwd: forgeRoot,
       stdio: 'inherit',
     });

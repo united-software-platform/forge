@@ -1,12 +1,11 @@
 // Чтение Модели данных: вызов buf build -o -#format=json в каталоге моделируемого
 // проекта и разбор дескрипторов в нейтральные исходные типы Домена (D2).
 
-import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ModelReader, ModelReadResult } from '../application/contracts.ts';
-import { EnvironmentError } from '../application/errors.ts';
+import { BufRunner, EnvironmentError } from '../../shared/index.ts';
 import type {
   ModelSource,
   SourceEnum,
@@ -64,36 +63,16 @@ export class BufModelReader implements ModelReader {
     return { kind: 'module', source: { files } satisfies ModelSource };
   }
 
-  private runBufBuild(): Promise<string> {
-    return new Promise<string>((resolve, reject) => {
-      const child = spawn(
-        'buf',
-        ['build', '-o', '-#format=json'],
-        { cwd: this.projectDir },
-      );
-      let stdout = '';
-      let stderr = '';
-      child.stdout.on('data', (chunk: Buffer) => (stdout += chunk));
-      child.stderr.on('data', (chunk: Buffer) => (stderr += chunk));
-      child.on('error', (err: NodeJS.ErrnoException) => {
-        if (err.code === 'ENOENT') {
-          reject(new EnvironmentError('buf не найден: закрепите инструмент задачей mise install'));
-        } else {
-          reject(new EnvironmentError(`не удалось запустить buf: ${err.message}`));
-        }
-      });
-      child.on('close', (code) => {
-        if (code === 0) {
-          resolve(stdout);
-        } else {
-          reject(
-            new EnvironmentError(
-              `buf build завершился ошибкой (код ${code ?? 'без кода'}): ${stderr.trim()}`,
-            ),
-          );
-        }
-      });
-    });
+  private async runBufBuild(): Promise<string> {
+    const run = await new BufRunner(this.projectDir).build();
+    if (run.kind === 'ok') {
+      return run.stdout;
+    }
+    if (run.kind === 'diagnostics') {
+      const lines = run.diagnostics.map((d) => `${d.file}:${d.line}: ${d.message}`);
+      throw new EnvironmentError(`buf build завершился ошибкой: ${lines.join('; ')}`);
+    }
+    throw new EnvironmentError(`buf build завершился ошибкой: ${run.message}`);
   }
 
 }

@@ -9,16 +9,24 @@ liquibase = "5.0.4"
 java = "temurin-21.0.13.1+2.0.LTS"
 
 [tasks.model-form]
-description = "Формировать черновик командами Инструмента формирования: node src/model-formation/cli.ts; аргументы после -- (каталог проекта, затем команда init|add-entity|add-attribute|add-enum|add-enum-value|check)"
-run = "node src/model-formation/cli.ts"
+description = "Формировать черновик командами Инструмента формирования: node src/data-modeling/cli.ts; аргументы после -- (каталог проекта, затем команда init|add-entity|add-attribute|add-enum|add-enum-value|check)"
+run = "node src/data-modeling/cli.ts"
 
 [tasks.model-check]
 description = "Провести Сверку 1 черновика текущего каталога: lint, компиляция и правила формата Модели данных; пустой модуль — сообщение и код 0"
-run = "node src/model-formation/cli.ts check"
+run = "node src/data-modeling/cli.ts check"
 
 [tasks.model-form-check]
 description = "Проверить Инструмент формирования: tsc --noEmit, node --test, затем доказательство «рабочая» на службах окружения PostgreSQL и OpenSearch (env-up)"
-run = "npx tsc --noEmit && node --test tests/model-formation/ && node tests/model-formation/working-check.ts"
+run = "npx tsc --noEmit && node --test tests/data-modeling/ && node tests/data-modeling/working-check.ts"
+
+[tasks.data-model-check]
+description = "Проверить контекст-владелец Модели данных: tsc --noEmit, затем тесты tests/data-model/ (правила формата, чтение модели, конфигурация целей)"
+run = "npx tsc --noEmit && node --test tests/data-model/"
+
+[tasks.arch-lint]
+description = "Проверить границы кода src/: самопроверка правил на заведомо внесённых нарушениях, затем npx eslint src (направления зависимостей слоёв и контекстов, публичные входы, манифест зависимостей)"
+run = "node scripts/arch-lint-selfcheck.mjs && npx eslint src"
 
 [tasks.init-tessera-rules]
 description = "Подключить правила tessera: минимальный состав (без formular и mattpocock-skills)"
@@ -33,20 +41,20 @@ description = "Подготовить вывод данных наката: npm 
 run = "npm ci && rm -rf liquibase_libs && liquibase lpm install"
 
 [tasks.model-apply-data]
-description = "Вывести данные наката: node src/apply-data-output/cli.ts; аргумент после -- задаёт каталог моделируемого проекта, по умолчанию текущий"
-run = "node src/apply-data-output/cli.ts"
+description = "Вывести данные наката: node src/apply/cli.ts; аргумент после -- задаёт каталог моделируемого проекта, по умолчанию текущий"
+run = "node src/apply/cli.ts"
 
 [tasks.model-apply-data-check]
 description = "Проверить вывод данных наката: tsc --noEmit, node --test, затем доказательство «рабочая» на службах окружения PostgreSQL и OpenSearch (env-up)"
-run = "npx tsc --noEmit && node --test tests/apply-data-output/ && node tests/apply-data-output/working-check.ts"
+run = "npx tsc --noEmit && node --test tests/apply/ && node tests/apply/working-check.ts"
 
 [tasks.model-db-verify]
-description = "Сверить Модель из базы данных с черновиком: node src/db-model-verification/cli.ts; аргумент после -- задаёт каталог моделируемого проекта, далее --target postgresql|opensearch и координаты"
-run = "node src/db-model-verification/cli.ts"
+description = "Сверить Модель из базы данных с черновиком: node src/verification/cli.ts; аргумент после -- задаёт каталог моделируемого проекта, далее --target postgresql|opensearch и координаты"
+run = "node src/verification/cli.ts"
 
 [tasks.model-db-verify-check]
 description = "Проверить сверку Модели из базы данных: tsc --noEmit, node --test, затем доказательство «рабочая» на службах окружения PostgreSQL и OpenSearch (env-up)"
-run = "npx tsc --noEmit && node --test tests/db-model-verification/ && node tests/db-model-verification/working-check.ts"
+run = "npx tsc --noEmit && node --test tests/verification/ && node tests/verification/working-check.ts"
 
 [tasks.openspec-init]
 description = "Развернуть инструменты SDD: openspec init (--scope project; --tools <харнес|all|none> — умолчание claude, напр. --tools zcode или --tools claude,zcode)"

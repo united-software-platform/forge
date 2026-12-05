@@ -191,7 +191,7 @@ mise run model-apply-data-check
 (по умолчанию текущий):
 
 ```bash
-mise run model-apply-data -- tests/apply-data-output/project
+mise run model-apply-data -- tests/support/project
 ```
 
 Проверка Инструмента сверки «Сверка Модели из базы данных с черновиком» — типы
@@ -209,7 +209,15 @@ mise run model-db-verify-check
 окружения:
 
 ```bash
-mise run model-db-verify -- tests/apply-data-output/project --target postgresql --database check
+mise run model-db-verify -- tests/support/project --target postgresql --database check
+```
+
+Проверка границ кода `src/` — направления зависимостей между слоями
+и контекстами, публичные входы, манифест зависимостей; перед кодом проекта
+правила проверяются на заведомо внесённых нарушениях:
+
+```bash
+mise run arch-lint
 ```
 
 ---
