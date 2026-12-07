@@ -1,7 +1,9 @@
-// Проверка границ кода src/: направление зависимостей между слоями
-// и контекстами, запрет чужих внутренностей, инверсия зависимостей.
-// Спека способности architecture-boundaries изменения context-boundaries.
-// Самопроверка правил — задачей mise arch-lint; здесь только конфиг.
+// Проверка границ кода src/ в раскладке деревом: корень src/data-model/,
+// операции и служебный каталог внутри корня. Направление зависимостей между
+// слоями и операциями, запрет чужих внутренностей, инверсия зависимостей.
+// Спеки способности architecture-boundaries изменений context-boundaries
+// и subject-root-layout. Самопроверка правил — задачей mise arch-lint;
+// здесь только конфиг.
 import { builtinModules } from 'node:module';
 import tsParser from '@typescript-eslint/parser';
 import boundariesPlugin from 'eslint-plugin-boundaries';
@@ -35,23 +37,29 @@ export default [
           alwaysTryTypes: true,
         },
       },
-      // Классификация элементов. Порядок от частного к общему:
-      // первый совпавший дескриптор задаёт тип элемента. Файл, не попавший
-      // ни в один элемент, даёт no-unknown-files — известные места:
-      // слои контекстов, файл команды, публичный вход, служебный код.
+      // Классификация элементов двух уровней, от частного к общему:
+      // первый совпавший дескриптор задаёт тип элемента. Корень именуется
+      // в шаблонах буквально, известные операции — закрытым перечнем:
+      // каталог или файл вне известных мест не классифицируется и ловится
+      // правилом no-unknown-files — верхний уровень помимо корня,
+      // неизвестная операция, файл команды в корне.
       'boundaries/elements': [
-        // Служебный код — не контекст: src/shared/**, включая его index.ts.
-        { type: 'shared-code', pattern: 'src/shared' },
-        // Файл команды контекста: src/<context>/cli.ts.
-        // mode: 'file' необходим: паттерны элементов совпадают с каталогами,
-        // без него cli.ts попадает в родительский элемент context.
-        { type: 'cli', pattern: 'src/*/cli.ts', capture: ['context'], mode: 'file' },
-        // Публичный вход контекста: src/<context>/index.ts.
-        { type: 'entry', pattern: 'src/*/index.ts', capture: ['context'], mode: 'file' },
-        // Слои внутри контекста: src/<context>/{domain,application,infrastructure}.
-        { type: 'domain', pattern: 'src/*/domain', capture: ['context'] },
-        { type: 'application', pattern: 'src/*/application', capture: ['context'] },
-        { type: 'infrastructure', pattern: 'src/*/infrastructure', capture: ['context'] },
+        // Служебный каталог внутри корня: src/data-model/shared, включая его index.ts.
+        { type: 'shared-code', pattern: 'src/data-model/shared' },
+        // Файл команды операции: src/data-model/<операция>/cli.ts.
+        { type: 'cli', pattern: 'src/data-model/{data-modeling,verification,apply}/cli.ts', capture: ['operation'], mode: 'file' },
+        // Публичный вход операции: src/data-model/<операция>/index.ts.
+        { type: 'entry', pattern: 'src/data-model/{data-modeling,verification,apply}/index.ts', capture: ['operation'], mode: 'file' },
+        // Слои операции: src/data-model/<операция>/{domain,application,infrastructure}.
+        { type: 'domain', pattern: 'src/data-model/{data-modeling,verification,apply}/domain', capture: ['operation'] },
+        { type: 'application', pattern: 'src/data-model/{data-modeling,verification,apply}/application', capture: ['operation'] },
+        { type: 'infrastructure', pattern: 'src/data-model/{data-modeling,verification,apply}/infrastructure', capture: ['operation'] },
+        // Публичный вход корня: src/data-model/index.ts.
+        { type: 'root-entry', pattern: 'src/data-model/index.ts', mode: 'file' },
+        // Слои корня: src/data-model/{domain,application,infrastructure}.
+        { type: 'root-domain', pattern: 'src/data-model/domain' },
+        { type: 'root-application', pattern: 'src/data-model/application' },
+        { type: 'root-infrastructure', pattern: 'src/data-model/infrastructure' },
       ],
     },
     rules: {
@@ -61,8 +69,7 @@ export default [
       // в классификацию элементов или файлов.
       'boundaries/no-unknown-dependencies': [2],
       // Внешний пакет объявлен в манифесте зависимостей проекта;
-      // встроенные модули node доступны всем слоям. Сообщение правила
-      // называет источник импорта — имя пакета.
+      // встроенные модули node доступны всем слоям.
       'boundaries/external': [
         2,
         {
@@ -83,92 +90,97 @@ export default [
           // Всё, что не запрещено политикой явно, разрешено.
           default: 'allow',
           policies: [
-            // Слои: домен не зависит от приложения и инфраструктуры.
+            // Слои операции: домен не зависит от приложения и инфраструктуры.
             {
               from: { element: { type: 'domain' } },
               disallow: { to: { element: { type: ['application', 'infrastructure'] } } },
               message:
-                'Домен ({{from.element.captured.context}}) импортирует слой {{to.element.types}} ({{to.element.captured.context}})',
+                'Домен ({{from.element.captured.operation}}) импортирует слой {{to.element.types}} ({{to.element.captured.operation}})',
             },
-            // Слои: приложение не зависит от инфраструктуры; обратное разрешено.
+            // Слои корня: домен корня не зависит от приложения и инфраструктуры корня.
             {
-              from: { element: { type: 'application' } },
-              disallow: { to: { element: { type: 'infrastructure' } } },
-              message:
-                'Приложение ({{from.element.captured.context}}) импортирует инфраструктуру ({{to.element.captured.context}})',
+              from: { element: { type: 'root-domain' } },
+              disallow: { to: { element: { type: ['root-application', 'root-infrastructure'] } } },
+              message: 'Домен корня импортирует слой {{to.element.types}} корня',
             },
-            // Файл команды зависит от домена только через приложение.
+            // Приложение не зависит от инфраструктуры — оба уровня.
+            {
+              from: { element: { type: ['application', 'root-application'] } },
+              disallow: { to: { element: { type: ['infrastructure', 'root-infrastructure'] } } },
+              message:
+                'Приложение ({{from.element.captured.operation}}) импортирует инфраструктуру ({{to.element.captured.operation}})',
+            },
+            // Файл команды операции зависит от домена только через приложение.
             {
               from: { element: { type: 'cli' } },
               disallow: { to: { element: { type: 'domain' } } },
               message:
-                'Файл команды ({{from.element.captured.context}}) импортирует домен напрямую ({{to.element.captured.context}})',
+                'Файл команды ({{from.element.captured.operation}}) импортирует домен напрямую ({{to.element.captured.operation}})',
             },
-            // Чужой контекст импортируется только через публичный вход.
+            // Чужая операция импортируется только через публичный вход.
             {
               from: { element: { type: ['domain', 'application', 'infrastructure', 'cli', 'entry'] } },
               disallow: {
                 to: {
                   element: {
                     type: ['domain', 'application', 'infrastructure', 'cli'],
-                    captured: { context: '!{{from.element.captured.context}}' },
+                    captured: { operation: '!{{from.element.captured.operation}}' },
                   },
                 },
               },
               message:
-                'Чужой контекст: "{{from.element.captured.context}}" импортирует внутренности "{{to.element.captured.context}}" — только публичный вход',
+                'Чужая операция: "{{from.element.captured.operation}}" импортирует внутренности "{{to.element.captured.operation}}" — только публичный вход',
             },
-            // Карта направлений: контекст Модели данных ни от кого не зависит.
+            // Операция импортирует корень только через его публичный вход.
             {
-              from: {
-                element: {
-                  type: ['domain', 'application', 'infrastructure', 'cli', 'entry'],
-                  captured: { context: 'data-model' },
-                },
-              },
+              from: { element: { type: ['domain', 'application', 'infrastructure', 'cli', 'entry'] } },
+              disallow: { to: { element: { type: ['root-domain', 'root-application', 'root-infrastructure'] } } },
+              message:
+                'Операция "{{from.element.captured.operation}}" импортирует внутренности корня — только публичный вход',
+            },
+            // Корень не зависит от операций.
+            {
+              from: { element: { type: ['root-domain', 'root-application', 'root-infrastructure', 'root-entry'] } },
               disallow: {
                 to: {
-                  element: {
-                    type: 'entry',
-                    captured: { context: ['data-modeling', 'verification', 'apply'] },
-                  },
+                  element: { type: ['domain', 'application', 'infrastructure', 'cli', 'entry'] },
                 },
               },
               message:
-                'Карта направлений: контекст Модели данных (data-model) не зависит от других контекстов, найден импорт "{{to.element.captured.context}}"',
+                'Корень не зависит от операций, найден импорт "{{to.element.captured.operation}}"',
             },
             // Карта направлений: Накат зависит только от Модели данных.
             {
               from: {
                 element: {
                   type: ['domain', 'application', 'infrastructure', 'cli', 'entry'],
-                  captured: { context: 'apply' },
+                  captured: { operation: 'apply' },
                 },
               },
               disallow: {
                 to: {
                   element: {
                     type: 'entry',
-                    captured: { context: ['data-modeling', 'verification'] },
+                    captured: { operation: ['data-modeling', 'verification'] },
                   },
                 },
               },
               message:
-                'Карта направлений: Накат (apply) зависит только от Модели данных (data-model), найден импорт "{{to.element.captured.context}}"',
+                'Карта направлений: Накат (apply) зависит только от Модели данных, найден импорт "{{to.element.captured.operation}}"',
             },
             // Карта направлений: Сверка зависит от Наката и Модели данных.
             {
               from: {
                 element: {
                   type: ['domain', 'application', 'infrastructure', 'cli', 'entry'],
-                  captured: { context: 'verification' },
+                  captured: { operation: 'verification' },
                 },
               },
               disallow: {
                 to: {
                   element: {
                     type: 'entry',
-                    captured: { context: 'data-modeling' },
+                    captured: { operation: 'data-modeling' },
                   },
                 },
               },
@@ -180,36 +192,48 @@ export default [
               from: {
                 element: {
                   type: ['domain', 'application', 'infrastructure', 'cli', 'entry'],
-                  captured: { context: 'data-modeling' },
+                  captured: { operation: 'data-modeling' },
                 },
               },
               disallow: {
                 to: {
                   element: {
                     type: 'entry',
-                    captured: { context: 'apply' },
+                    captured: { operation: 'apply' },
                   },
                 },
               },
               message:
                 'Карта направлений: Моделирование данных (data-modeling) не зависит от Наката (apply)',
             },
-            // Служебный код не импортирует контексты; обратное разрешено.
+            // Служебный код не импортирует корень и операции; обратное разрешено.
             {
               from: { element: { type: 'shared-code' } },
               disallow: {
                 to: {
-                  element: { type: ['domain', 'application', 'infrastructure', 'cli', 'entry'] },
+                  element: {
+                    type: [
+                      'domain',
+                      'application',
+                      'infrastructure',
+                      'cli',
+                      'entry',
+                      'root-domain',
+                      'root-application',
+                      'root-infrastructure',
+                      'root-entry',
+                    ],
+                  },
                 },
               },
-              message: 'Служебный код (shared) не импортирует контексты',
+              message: 'Служебный код (shared) не импортирует корень и операции',
             },
-            // Инверсия зависимостей: внутренние слои не знают внешних механизмов.
+            // Инверсия зависимостей: внутренние слои обоих уровней не знают внешних механизмов.
             {
-              from: { element: { type: ['domain', 'application'] } },
+              from: { element: { type: ['domain', 'application', 'root-domain', 'root-application'] } },
               disallow: { to: { module: { origin: ['external', 'core'] } } },
               message:
-                '{{from.element.types}} ({{from.element.captured.context}}) импортирует внешний модуль {{to.module.source}} — только инфраструктура и файл команды',
+                '{{from.element.types}} ({{from.element.captured.operation}}) импортирует внешний модуль {{to.module.source}} — только инфраструктура и файл команды',
             },
           ],
         },

@@ -35,7 +35,7 @@ export function requireSecrets(): void {
 /** Запускает Инструмент вывода заданного проекта и возвращает файлы результата. */
 export async function runOutputTool(projectDir: string): Promise<Map<string, string>> {
   const code = await new Promise<number>((resolveCode) => {
-    const child = spawn(process.execPath, ['src/apply/cli.ts', projectDir], {
+    const child = spawn(process.execPath, ['src/data-model/apply/cli.ts', projectDir], {
       cwd: forgeRoot,
       stdio: 'inherit',
     });

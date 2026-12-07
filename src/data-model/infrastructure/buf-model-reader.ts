@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ModelReader, ModelReadResult } from '../application/contracts.ts';
-import { BufRunner, EnvironmentError } from '../../shared/index.ts';
+import { BufRunner, EnvironmentError } from '../shared/index.ts';
 import type {
   ModelSource,
   SourceEnum,
