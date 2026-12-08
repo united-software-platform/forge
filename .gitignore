@@ -3,7 +3,10 @@
 .agents/
 .claude/
 .tessera/
-.zcode/
+# Содержимое .zcode не идёт в репозиторий, кроме .zcode/workflows — Рабочего
+# процесса изменения модели: он потребитель Инструментов forge и правится с ними вместе.
+.zcode/*
+!.zcode/workflows/
 
 # Зависимости npm — ставятся задачей model-apply-data-setup, в репозиторий не идут.
 node_modules/
