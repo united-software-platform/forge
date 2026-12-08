@@ -45,7 +45,7 @@ description = "Подготовить вывод данных наката: npm 
 run = "npm ci && rm -rf liquibase_libs && liquibase lpm install"
 
 [tasks.model-apply-data]
-description = "Вывести данные наката: node src/data-model/apply/cli.ts; аргумент после -- задаёт каталог моделируемого проекта, по умолчанию текущий"
+description = "Вывести данные наката: node src/data-model/apply/cli.ts; аргумент после -- задаёт каталог моделируемого проекта (единственный аргумент команды), по умолчанию текущий; отметку времени в именах файлов Инструмент ставит сам"
 run = "node src/data-model/apply/cli.ts"
 
 [tasks.model-apply-data-check]

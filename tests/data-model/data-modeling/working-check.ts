@@ -1,10 +1,10 @@
 // Доказательство «рабочая» Инструмента формирования (D11): модель учебного
 // проекта решения о Выводе данных наката строится командами через CLI
 // в двух каталогах, check даёт 0; данные наката построенной модели совпадают
-// с эталоном байт в байт; повторное построение даёт те же proto-файлы;
-// цепочка до схемы — накат в пустые PostgreSQL и OpenSearch и Сверка 3 по обеим
-// целям с кодом 0; созданное убирается. Недоступная служба — ошибка
-// с именем службы, без пропусков.
+// с эталоном с точностью до отметки времени (Index JSON — байт в байт);
+// повторное построение даёт те же proto-файлы; цепочка до схемы — накат
+// в пустые PostgreSQL и OpenSearch и Сверка 3 по обеим целям с кодом 0;
+// созданное убирается. Недоступная служба — ошибка с именем службы, без пропусков.
 
 import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
@@ -12,6 +12,7 @@ import { join, resolve } from 'node:path';
 import pg from 'pg';
 import {
   applyTrainingProject,
+  expectEqualUpToTimestamps,
   requireSecrets,
 } from '../../support/apply-training-project.ts';
 
@@ -115,21 +116,41 @@ async function expectEqualFiles(actualDir: string, expectedDirLocal: string): Pr
   }
 }
 
+/** Дерево результата: changelogs/ рекурсивно и opensearch/ — путь относительно корня -> содержимое. Эталон повторяет раскладку apply-data/. */
+async function readResultTree(root: string): Promise<Map<string, string>> {
+  const files = new Map<string, string>();
+  const walk = async (dir: string, prefix: string): Promise<void> => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        await walk(join(dir, entry.name), `${prefix}${entry.name}/`);
+      } else {
+        files.set(`${prefix}${entry.name}`, await readFile(join(dir, entry.name), 'utf8'));
+      }
+    }
+  };
+  await walk(join(root, 'changelogs'), 'changelogs/');
+  await walk(join(root, 'opensearch'), 'opensearch/');
+  return files;
+}
+
 async function expectApplyDataMatches(project: string): Promise<void> {
   const output = await runTool('src/data-model/apply/cli.ts', [project]);
   if (output.code !== 0) {
     fail(`Инструмент вывода дал код ${output.code}\nstderr: ${output.stderr}`);
   }
-  const pairs: [string, string][] = [
-    ['postgresql/changelog.yaml', 'apply-data/postgresql/changelog.yaml'],
-    ['opensearch/customer.json', 'apply-data/opensearch/customer.json'],
-    ['opensearch/order.json', 'apply-data/opensearch/order.json'],
-  ];
-  for (const [expectedPath, actualPath] of pairs) {
-    const expected = await readFile(join(expectedDir, expectedPath), 'utf8');
-    const actual = await readFile(join(project, actualPath), 'utf8');
-    if (expected !== actual) {
-      fail(`данные наката отличаются от эталона: ${expectedPath}`);
+  const actual = await readResultTree(join(project, 'apply-data'));
+  const expected = await readResultTree(expectedDir);
+
+  // Changelogs — с точностью до отметки времени, приём общего модуля.
+  const changelogs = (files: ReadonlyMap<string, string>) =>
+    new Map([...files].filter(([path]) => path.startsWith('changelogs/')));
+  expectEqualUpToTimestamps(changelogs(actual), changelogs(expected), 'вывод', 'эталон');
+
+  // Index JSON — байт в байт, как прежде.
+  for (const [path, content] of expected) {
+    if (!path.startsWith('opensearch/')) continue;
+    if (actual.get(path) !== content) {
+      fail(`Index JSON отличается от эталона: ${path}`);
     }
   }
 }

@@ -1,11 +1,15 @@
 // Сценарий использования «Вывод данных наката» — одно действие execute [CLAR-008]:
 // прочитать модель и конфигурацию, применить правила, для каждой цели получить
-// файлы у адаптера и записать их через порт записи [CLAR-012..013].
+// файлы у адаптера и записать их через порт записи [CLAR-012..013]. Базовая
+// отметка имён файлов changeset строится из часов и передаётся адаптеру
+// реляционной цели; напрямую к Домену обработчик не обращается [CLAR-016].
 
 import { buildModel } from '../../index.ts';
 import type { Violation } from '../../index.ts';
 import type { ConfigReader, ModelReader } from '../../index.ts';
+import { VersionTimestamp } from '../domain/version-timestamp.ts';
 import type {
+  Clock,
   OpensearchTargetAdapter,
   PostgresqlTargetAdapter,
   ResultFile,
@@ -21,6 +25,7 @@ export interface ApplyDataOutputDeps {
   readonly modelReader: ModelReader;
   readonly configReader: ConfigReader;
   readonly resultWriter: ResultWriter;
+  readonly clock: Clock;
   readonly postgresqlAdapter?: PostgresqlTargetAdapter;
   readonly opensearchAdapter?: OpensearchTargetAdapter;
 }
@@ -54,7 +59,8 @@ export class ApplyDataOutputUseCase {
 
     const files: ResultFile[] = [];
     if (config?.postgresql !== undefined && this.deps.postgresqlAdapter !== undefined) {
-      files.push(...this.deps.postgresqlAdapter.render(model, config.postgresql));
+      const baseTimestamp = VersionTimestamp.fromInstant(this.deps.clock.now());
+      files.push(...this.deps.postgresqlAdapter.render(model, config.postgresql, baseTimestamp));
     }
     if (config?.opensearch !== undefined && this.deps.opensearchAdapter !== undefined) {
       files.push(...this.deps.opensearchAdapter.render(model, config.opensearch));

@@ -52,9 +52,16 @@ node src/data-model/data-modeling/cli.ts [<каталог>] <команда> [а
 node src/data-model/apply/cli.ts [<каталог>]
 ```
 
-`<каталог>` — каталог моделируемого проекта, по умолчанию текущий. Штатный вход — задача mise `model-apply-data`.
+`<каталог>` — каталог моделируемого проекта, по умолчанию текущий; других аргументов у команды нет. Штатный вход — задача mise `model-apply-data`.
 
-Результат — файлы в `apply-data/` проекта: `postgresql/changelog.yaml` и `opensearch/<индекс>.json`. Повторный вывод перезаписывает их и удаляет потерявшие соответствие. Применяет человек.
+Результат — файлы в `apply-data/` проекта: корневой changelog `changelogs/root-changelog.xml`, файлы changeset `changelogs/objects/<вид объекта>/Version….sql` и `opensearch/<индекс>.json`. Отметка времени в именах файлов — текущее время Инструмента в UTC: базовая минута плюс минута на файл в порядке применения. Повторный вывод перезаписывает каталог, удаляет потерявшее соответствие и называет все файлы заново — применённую версию не выводят заново для той же базы.
+
+Накат ручной — из корня forge: Liquibase берёт пакеты PostgreSQL из `liquibase_libs/` каталога запуска, секрет — переменной окружения `LIQUIBASE_COMMAND_PASSWORD`:
+
+```bash
+liquibase --changelog-file tests/support/project/apply-data/changelogs/root-changelog.xml \
+  --url jdbc:postgresql://127.0.0.1:5432/<база> --username postgres update
+```
 
 | Код | Что значит | Что делаю |
 |-----|------------|-----------|
@@ -103,11 +110,12 @@ node src/data-model/verification/cli.ts [<каталог>] --target postgresql|o
 Значения доносит каскад mise из окружения workspace; умолчания живут в самих командах.
 
 | Переменная | Кому нужна | Что значит |
-|------------|------------|-----------|
+|------------|------------|------------|
 | `PG_PORT` | сверка, цель `postgresql` | порт PostgreSQL; умолчание 5432 |
 | `OPENSEARCH_PORT` | сверка, цель `opensearch` | порт OpenSearch; умолчание 9200 |
 | `POSTGRES_PASSWORD` | сверка, цель `postgresql` | секрет подключения; обязательна |
 | `OPENSEARCH_ADMIN_PASSWORD` | сверка, цель `opensearch` | секрет подключения; обязательна |
+| `LIQUIBASE_COMMAND_PASSWORD` | ручной накат changelog PostgreSQL | пароль PostgreSQL; Liquibase читает его сам из переменной |
 
 ## Задачи mise
 
@@ -127,3 +135,4 @@ node src/data-model/verification/cli.ts [<каталог>] --target postgresql|o
 | Версия | Дата | Задача | Агент | Модель | Описание изменений |
 |--------|------|--------|-------|--------|--------------------|
 | 1.0.0 | 2026-12-08 | FRGT-014: справочник команд Инструментов | ZCode | GLM-5.3-Flash | Начальное создание: записи трёх команд Инструментов — аргументы, умолчания, коды возврата; конфигурация целей `forge.yaml` с умолчаниями; переменные окружения; входы — задачи mise со ссылкой на CONTRIBUTING |
+| 1.1.0 | 2026-12-09 | FRGT-015: привести Данные наката к лучшим практикам структуры миграций Liquibase | ZCode | GLM-5.3 | Запись «Вывод данных наката» переписана под новую раскладку: корневой changelog `changelogs/root-changelog.xml` и файлы changeset `changelogs/objects/<вид объекта>/Version….sql`; отметка времени — текущее время Инструмента в UTC без аргумента; накат ручной из корня forge по корневому changelog с секретом `LIQUIBASE_COMMAND_PASSWORD`; предупреждение — повторный вывод переименовывает файлы, применённую версию не выводят заново для той же базы; в таблицу переменных добавлена `LIQUIBASE_COMMAND_PASSWORD` |

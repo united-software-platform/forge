@@ -513,15 +513,21 @@ try {
         reworkByAgent = true;
         continue;
       }
-      const changelog = await files.glob(`${project}/apply-data/postgresql/changelog.yaml`);
+      const changelog = await files.glob(`${project}/apply-data/changelogs/root-changelog.xml`);
       if (changelog.length === 0) {
         reason = "Не доведено: черновик пуст — в модели нет Сущностей, выводить нечего.";
         break;
       }
       try {
-        await artifact.file("changelog", `${project}/apply-data/postgresql/changelog.yaml`, {
-          title: "Данные наката: Liquibase changelog",
+        await artifact.file("changelog", `${project}/apply-data/changelogs/root-changelog.xml`, {
+          title: "Данные наката: корневой changelog",
         });
+        const sqlFiles = await files.glob(`${project}/apply-data/changelogs/objects/**/*.sql`);
+        for (const [index, path] of sqlFiles.entries()) {
+          await artifact.file(`changelog-objects-${index + 1}`, path, {
+            title: `Данные наката: changeset ${index + 1}/${sqlFiles.length}`,
+          });
+        }
       } catch {
         notCovered.push("данные наката не опубликованы: changelog не читается");
       }
@@ -554,7 +560,7 @@ try {
           `${reworkLine}` +
           `Покажи вызвавшему результат Сверки 2 — что будет применено:\n${tail(check2.stdout, 8000)}\n` +
           `${check2Passed ? "" : `Причины отказа:\n${tail(check2.stderr, 4000)}\n`}` +
-          `И сами данные наката: ${project}/apply-data/postgresql/changelog.yaml и Index JSON в ${project}/apply-data/opensearch/ — прочитай и изложи. ` +
+          `И сами данные наката: корневой changelog ${project}/apply-data/changelogs/root-changelog.xml, файлы changeset в ${project}/apply-data/changelogs/objects/ и Index JSON в ${project}/apply-data/opensearch/ — прочитай и изложи. ` +
           `Для OpenSearch проверка статическая: Index JSON разбирается и цель пуста, штатного dry-run у цели нет.\n` +
           `Намерение: ${intent}\n${decisionRule(false)}`,
       );
@@ -670,7 +676,7 @@ try {
           `Пакет для согласования:\n` +
           `1. Вид черновика — новый: принятой Версии модели на main нет, разницы с базовой версией нет.\n` +
           `2. Результат Сверки 3: ${verifyPgLine}; ${verifyOsLine}.\n` +
-          `3. Данные наката: ${project}/apply-data/postgresql/changelog.yaml и Index JSON в ${project}/apply-data/opensearch/ — прочитай и перечисли.\n` +
+          `3. Данные наката: корневой changelog ${project}/apply-data/changelogs/root-changelog.xml, файлы changeset в ${project}/apply-data/changelogs/objects/ и Index JSON в ${project}/apply-data/opensearch/ — прочитай и перечисли.\n` +
           `4. Черновик: proto-файлы в ${project}/proto/.\n` +
           `Намерение: ${intent}\n` +
           `Решение принимают люди — Бизнес и Разработка: для принятия нужны оба, отказ любого — отклонено. ` +

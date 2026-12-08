@@ -274,10 +274,10 @@ interface IndexFile {
 }
 
 function changelogPath(): string {
-  return join(projectDir, 'apply-data', 'postgresql', 'changelog.yaml');
+  return join(projectDir, 'apply-data', 'changelogs', 'root-changelog.xml');
 }
 
-/** Данные наката на месте: changelog PostgreSQL читается; возвращает Index JSON. */
+/** Данные наката на месте: корневой changelog читается; возвращает Index JSON. */
 async function requireApplyData(): Promise<IndexFile[]> {
   try {
     await readFile(changelogPath(), 'utf8');

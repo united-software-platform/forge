@@ -5,3 +5,4 @@
 export { postgresColumnType } from './domain/postgresql.ts';
 export { opensearchPropertyType } from './domain/opensearch.ts';
 export { schemaName } from './domain/naming.ts';
+export { VersionTimestamp } from './domain/version-timestamp.ts';

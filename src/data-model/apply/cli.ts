@@ -10,6 +10,7 @@ import { createConfigReader } from '../index.ts';
 import { DirectoryResultWriter } from './infrastructure/result-writer.ts';
 import { LiquibaseChangelogAdapter } from './infrastructure/liquibase/adapter.ts';
 import { OpensearchIndexAdapter } from './infrastructure/opensearch/adapter.ts';
+import { SystemClock } from './infrastructure/system-clock.ts';
 
 const projectDir = resolve(process.argv[2] ?? '.');
 
@@ -17,6 +18,7 @@ const useCase = new ApplyDataOutputUseCase({
   modelReader: createModelReader(projectDir),
   configReader: createConfigReader(projectDir),
   resultWriter: new DirectoryResultWriter(projectDir),
+  clock: new SystemClock(),
   postgresqlAdapter: new LiquibaseChangelogAdapter(),
   opensearchAdapter: new OpensearchIndexAdapter(),
 });

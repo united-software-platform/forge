@@ -1,98 +1,158 @@
-// Адаптер реляционной цели: Liquibase changelog в YAML (D6).
+// Адаптер реляционной цели: Liquibase changelog из корневого XML и файлов
+// Formatted SQL, разложенных по видам объектов, — по одному changeset в файле,
+// с именем Version{отметка}_create_{вид}_{имя}.sql и секцией отката.
 // Anti-Corruption Layer: форматы Liquibase не проникают дальше Инфраструктуры.
-// Все строки-скаляры — в двойных кавычках: Liquibase читает YAML по правилам 1.1.
+// SQL — язык PostgreSQL; идентификаторы экранирует адаптер — все имена
+// в двойных кавычках, таблицы с именем схемы.
 
-import { Document, Scalar, visit } from 'yaml';
 import type {
   PostgresqlTargetAdapter,
   ResultFile,
 } from '../../application/contracts.ts';
 import type { DomainModel } from '../../../index.ts';
+import type { VersionTimestamp } from '../../domain/version-timestamp.ts';
 import { postgresColumnType } from '../../domain/postgresql.ts';
 import { schemaName } from '../../domain/naming.ts';
 
-interface ColumnSpec {
-  name: string;
-  type: string;
-  nullable: boolean;
-  primaryKey: boolean;
+/** Каталоги видов объектов в порядке зависимостей: зависимый объект — после того, от чего зависит. */
+const OBJECT_KIND_ORDER = [
+  'sequences',
+  'types',
+  'tables',
+  'primarykeys',
+  'uniqueconstraints',
+  'checkconstraints',
+  'indexes',
+  'foreignkeys',
+  'functions',
+  'views',
+  'storedprocedures',
+  'packages',
+  'triggers',
+  'synonyms',
+  'inserts',
+] as const;
+
+/** Changeset до расстановки отметок: файл вида объекта и его содержимое. */
+interface ChangeSetDraft {
+  /** Каталог вида объекта: types, tables, primarykeys, foreignkeys. */
+  readonly kind: (typeof OBJECT_KIND_ORDER)[number];
+  /** Имя файла из отметки: без каталога, с расширением. */
+  fileName(stamp: VersionTimestamp): string;
+  /** Идентификатор changeset — из имён элементов модели. */
+  readonly id: string;
+  readonly sql: string;
+  readonly rollback: string;
 }
 
 export class LiquibaseChangelogAdapter implements PostgresqlTargetAdapter {
   render(
     model: DomainModel,
     target: { readonly schema: string },
+    baseTimestamp: VersionTimestamp,
   ): readonly ResultFile[] {
     const enumTypeNames = collectEnumTypeNames(model);
+    const drafts: ChangeSetDraft[] = [];
 
-    // Порядок changeset фиксирован: типы enum, таблицы, внешние ключи.
-    const changeSets: unknown[] = [];
-
+    // Порядок применения фиксирован: типы enum, таблицы, первичные ключи,
+    // внешние ключи; внутри вида — по именам элементов модели.
     for (const [fullName, typeName] of enumTypeNames) {
       const en = model.enums.find((e) => e.fullName === fullName);
       if (en === undefined) continue;
       const values = en.values.map((value) => `'${value}'`).join(', ');
-      changeSets.push(
-        changeSet(`create-enum-${typeName}`, [
-          { sql: { dbms: 'postgresql', sql: `CREATE TYPE ${typeName} AS ENUM (${values});` } },
-        ]),
-      );
+      drafts.push({
+        kind: 'types',
+        fileName: (stamp) => `Version${stamp.digits}_create_type_${typeName}.sql`,
+        id: `create-enum-${typeName}`,
+        sql: `CREATE TYPE "${typeName}" AS ENUM (${values});`,
+        rollback: `DROP TYPE "${typeName}";`,
+      });
     }
 
     for (const entity of model.entities) {
-      const tableName = schemaName(entity.name);
-      const columns: unknown[] = [];
-      for (const attribute of entity.attributes) {
-        columns.push({
-          column: {
-            name: attribute.name,
-            type: postgresColumnType(attribute.type, enumTypeNames),
-            constraints: {
-              ...(attribute.name === 'id' ? { primaryKey: true } : {}),
-              nullable: attribute.optional,
-            },
-          },
-        });
-      }
-      changeSets.push(
-        changeSet(`create-table-${tableName}`, [
-          {
-            createTable: {
-              tableName,
-              schemaName: target.schema,
-              columns,
-            },
-          },
-        ]),
-      );
+      const table = schemaName(entity.name);
+      const columns = entity.attributes
+        .map((attribute) => {
+          const columnType = postgresColumnType(attribute.type, enumTypeNames);
+          return `    "${attribute.name}" ${columnType}${attribute.optional ? '' : ' NOT NULL'}`;
+        })
+        .join(',\n');
+      drafts.push({
+        kind: 'tables',
+        fileName: (stamp) => `Version${stamp.digits}_create_table_${table}.sql`,
+        id: `create-table-${table}`,
+        sql: `CREATE TABLE "${target.schema}"."${table}" (\n${columns}\n);`,
+        rollback: `DROP TABLE "${target.schema}"."${table}";`,
+      });
     }
 
-    const foreignKeys = collectForeignKeys(model);
-    for (const fk of foreignKeys) {
-      changeSets.push(
-        changeSet(`add-foreign-key-${fk.table}-${fk.column}`, [
-          {
-            addForeignKeyConstraint: {
-              baseTableSchemaName: target.schema,
-              baseTableName: fk.table,
-              baseColumnNames: fk.column,
-              constraintName: `fk_${fk.table}_${fk.column}`,
-              referencedTableSchemaName: target.schema,
-              referencedTableName: fk.referencedTable,
-              referencedColumnNames: 'id',
-            },
-          },
-        ]),
-      );
+    for (const entity of model.entities) {
+      const table = schemaName(entity.name);
+      drafts.push({
+        kind: 'primarykeys',
+        fileName: (stamp) => `Version${stamp.digits}_create_primarykey_${table}.sql`,
+        id: `add-primary-key-${table}`,
+        sql: `ALTER TABLE "${target.schema}"."${table}" ADD CONSTRAINT "pk_${table}" PRIMARY KEY ("id");`,
+        rollback: `ALTER TABLE "${target.schema}"."${table}" DROP CONSTRAINT "pk_${table}";`,
+      });
     }
 
-    const changelog = stringifyQuoted({ databaseChangeLog: changeSets });
-    return [{ path: 'postgresql/changelog.yaml', content: changelog }];
+    for (const fk of collectForeignKeys(model)) {
+      drafts.push({
+        kind: 'foreignkeys',
+        fileName: (stamp) => `Version${stamp.digits}_create_foreignkey_${fk.table}_${fk.column}.sql`,
+        id: `add-foreign-key-${fk.table}-${fk.column}`,
+        sql:
+          `ALTER TABLE "${target.schema}"."${fk.table}" ADD CONSTRAINT "fk_${fk.table}_${fk.column}" ` +
+          `FOREIGN KEY ("${fk.column}") REFERENCES "${target.schema}"."${fk.referencedTable}" ("id");`,
+        rollback: `ALTER TABLE "${target.schema}"."${fk.table}" DROP CONSTRAINT "fk_${fk.table}_${fk.column}";`,
+      });
+    }
+
+    // Отметки: минута на файл в порядке применения — вид по зависимостям,
+    // внутри вида — порядок генерации (по именам элементов модели).
+    const ordered = OBJECT_KIND_ORDER.flatMap((kind) => drafts.filter((draft) => draft.kind === kind));
+    const files: ResultFile[] = ordered.map((draft, index) => {
+      const stamp = baseTimestamp.plusMinutes(index);
+      const fileName = draft.fileName(stamp);
+      const logicalPath = `changelogs/objects/${draft.kind}/${fileName}`;
+      return {
+        path: logicalPath,
+        content: [
+          '-- liquibase formatted sql',
+          '',
+          `-- changeset forge:${draft.id} logicalFilePath:${logicalPath}`,
+          draft.sql,
+          `-- rollback ${draft.rollback}`,
+          '',
+        ].join('\n'),
+      };
+    });
+
+    // Непустые каталоги видов — по одному includeAll на вид, без повторов.
+    const usedKinds = OBJECT_KIND_ORDER.filter((kind) =>
+      drafts.some((draft) => draft.kind === kind),
+    );
+    return [rootChangelog(usedKinds), ...files];
   }
 }
 
-function changeSet(id: string, changes: unknown[]): unknown {
-  return { changeSet: { id, author: 'forge', changes } };
+/** Корневой changelog: includeAll по непустым каталогам видов объектов. */
+function rootChangelog(kinds: readonly string[]): ResultFile {
+  const includeAll = kinds
+    .map((kind) => `    <includeAll path="objects/${kind}" relativeToChangelogFile="true"/>`)
+    .join('\n');
+  const content =
+    '<?xml version="1.0" encoding="UTF-8"?>\n' +
+    '<databaseChangeLog\n' +
+    '    xmlns="http://www.liquibase.org/xml/ns/dbchangelog"\n' +
+    '    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"\n' +
+    '    xsi:schemaLocation="http://www.liquibase.org/xml/ns/dbchangelog\n' +
+    '        http://www.liquibase.org/xml/ns/dbchangelog/dbchangelog-latest.xsd">\n' +
+    '\n' +
+    `${includeAll}\n` +
+    '</databaseChangeLog>\n';
+  return { path: 'changelogs/root-changelog.xml', content };
 }
 
 /** Имя типа enum по алфавиту: полное имя -> имя типа. */
@@ -153,17 +213,4 @@ function collectForeignKeys(
         ? -1
         : 1,
   );
-}
-
-/** YAML со всеми строковыми скалярами в двойных кавычках, без переноса строк. */
-export function stringifyQuoted(value: unknown): string {
-  const doc = new Document(value);
-  visit(doc, {
-    Scalar: (_key, scalar) => {
-      if (typeof scalar.value === 'string') {
-        scalar.type = Scalar.QUOTE_DOUBLE;
-      }
-    },
-  });
-  return `${doc.toString({ indent: 2, indentSeq: false, lineWidth: 0 })}`;
 }

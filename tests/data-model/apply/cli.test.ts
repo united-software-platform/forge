@@ -1,4 +1,6 @@
-// Задача 4.7: CLI — коды возврата 0, 1 и 2, сообщение пустого модуля.
+// Задача 3.1: CLI — коды возврата 0, 1 и 2, сообщение пустого модуля;
+// повторный запуск даёт те же файлы с точностью до отметки времени —
+// имена файлов называются заново по текущим часам Инструмента.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -27,16 +29,50 @@ function runCli(projectDir: string, env: NodeJS.ProcessEnv = process.env): Promi
   });
 }
 
-test('учебный проект: код 0, файлы записаны, повторный запуск даёт те же файлы', async () => {
+/** Дерево apply-data/ рекурсивно: относительный путь -> содержимое. */
+async function readApplyData(project: string): Promise<Map<string, string>> {
+  const files = new Map<string, string>();
+  const walk = async (dir: string, prefix: string): Promise<void> => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        await walk(join(dir, entry.name), `${prefix}${entry.name}/`);
+      } else {
+        files.set(`${prefix}${entry.name}`, await readFile(join(dir, entry.name), 'utf8'));
+      }
+    }
+  };
+  await walk(join(project, 'apply-data'), '');
+  return files;
+}
+
+/** Замена отметок времени одним значением — в путях и содержимом. */
+function normalized(files: ReadonlyMap<string, string>): Map<string, string> {
+  const result = new Map<string, string>();
+  for (const [path, content] of files) {
+    result.set(
+      path.replaceAll(/Version\d{14}/g, 'Version<отметка>'),
+      content.replaceAll(/Version\d{14}/g, 'Version<отметка>'),
+    );
+  }
+  return result;
+}
+
+test('учебный проект: код 0, корневой changelog записан, повторный запуск даёт те же файлы', async () => {
   const project = join(import.meta.dirname, '../../support/project');
   const first = await runCli(project);
   assert.equal(first.code, 0, first.stderr);
 
-  const changelogPath = join(project, 'apply-data/postgresql/changelog.yaml');
-  const firstBytes = await readFile(changelogPath, 'utf8');
+  const firstFiles = await readApplyData(project);
+  assert.equal(firstFiles.has('changelogs/root-changelog.xml'), true, 'записан корневой changelog');
+  assert.equal(
+    [...firstFiles.keys()].some((path) => path.startsWith('changelogs/objects/tables/')),
+    true,
+    'записаны файлы changeset',
+  );
+
   const second = await runCli(project);
   assert.equal(second.code, 0, second.stderr);
-  assert.equal(await readFile(changelogPath, 'utf8'), firstBytes, 'повторный вывод идентичен');
+  assert.deepEqual(normalized(await readApplyData(project)), normalized(firstFiles));
 });
 
 test('случай ошибки: код 1, нарушение с файлом и строкой', async () => {

@@ -1,5 +1,6 @@
-// Задача 4.6: каталог результата — запись, перезапись, удаление устаревших
-// файлов; при нарушениях каталог не меняется.
+// Задача 3.4: каталог результата — запись и перезапись changelogs/, удаление
+// устаревших файлов прежней раскладки и опустевших каталогов; при нарушениях
+// каталог не меняется. Код result-writer.ts не меняется.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,9 +10,12 @@ import { join } from 'node:path';
 import { DirectoryResultWriter } from '../../../src/data-model/apply/infrastructure/result-writer.ts';
 import { ApplyDataOutputUseCase } from '../../../src/data-model/apply/application/apply-data-output-use-case.ts';
 import type { ModelReader, ModelReadResult } from '../../../src/data-model/index.ts';
-import { LiquibaseChangelogAdapter } from '../../../src/data-model/apply/infrastructure/liquibase/adapter.ts';
 import { OpensearchIndexAdapter } from '../../../src/data-model/apply/infrastructure/opensearch/adapter.ts';
+import { LiquibaseChangelogAdapter } from '../../../src/data-model/apply/infrastructure/liquibase/adapter.ts';
 import type { ModelSource } from '../../../src/data-model/index.ts';
+
+/** Часы, стоящие на 2026-12-09 00:15 UTC. */
+const fixedClock = { now: () => new Date('2026-12-09T00:15:00Z') };
 
 function sourceWithEntities(names: string[]): ModelSource {
   return {
@@ -42,21 +46,42 @@ async function tempProject(): Promise<string> {
   return mkdtemp(join(tmpdir(), 'forge-result-'));
 }
 
-test('запись создаёт файлы, повторная запись перезаписывает', async () => {
+test('запись создаёт changelogs/, повторная запись перезаписывает', async () => {
   const project = await tempProject();
   const writer = new DirectoryResultWriter(project);
 
   await writer.write([
-    { path: 'postgresql/changelog.yaml', content: 'a' },
-    { path: 'opensearch/doc.json', content: 'b' },
+    { path: 'changelogs/root-changelog.xml', content: 'a' },
+    { path: 'changelogs/objects/tables/example.sql', content: 'b' },
+    { path: 'opensearch/doc.json', content: 'c' },
   ]);
   await writer.write([
-    { path: 'postgresql/changelog.yaml', content: 'a2' },
-    { path: 'opensearch/doc.json', content: 'b' },
+    { path: 'changelogs/root-changelog.xml', content: 'a2' },
+    { path: 'changelogs/objects/tables/example.sql', content: 'b2' },
+    { path: 'opensearch/doc.json', content: 'c' },
   ]);
 
-  assert.equal(await readFile(join(project, 'apply-data/postgresql/changelog.yaml'), 'utf8'), 'a2');
-  assert.equal(await readFile(join(project, 'apply-data/opensearch/doc.json'), 'utf8'), 'b');
+  assert.equal(await readFile(join(project, 'apply-data/changelogs/root-changelog.xml'), 'utf8'), 'a2');
+  assert.equal(await readFile(join(project, 'apply-data/changelogs/objects/tables/example.sql'), 'utf8'), 'b2');
+  assert.equal(await readFile(join(project, 'apply-data/opensearch/doc.json'), 'utf8'), 'c');
+});
+
+test('файл прежней раскладки postgresql удаляется вместе с каталогом', async () => {
+  const project = await tempProject();
+  await mkdir(join(project, 'apply-data/postgresql'), { recursive: true });
+  await writeFile(join(project, 'apply-data/postgresql/changelog.yaml'), 'прежний вывод', 'utf8');
+  const writer = new DirectoryResultWriter(project);
+
+  await writer.write([
+    { path: 'changelogs/root-changelog.xml', content: 'a' },
+    { path: 'changelogs/objects/tables/example.sql', content: 'b' },
+    { path: 'opensearch/doc.json', content: 'c' },
+  ]);
+
+  const entries = await readdir(join(project, 'apply-data'));
+  assert.deepEqual([...entries].sort(), ['changelogs', 'opensearch']);
+  const objects = await readdir(join(project, 'apply-data/changelogs/objects/tables'));
+  assert.deepEqual(objects, ['example.sql']);
 });
 
 test('после удаления Сущности файл её индекса исчезает', async () => {
@@ -75,6 +100,7 @@ test('после удаления Сущности файл её индекса 
     modelReader: reader(['Doc', 'Note']),
     configReader,
     resultWriter: new DirectoryResultWriter(project),
+    clock: fixedClock,
     opensearchAdapter: new OpensearchIndexAdapter(),
   });
   assert.equal((await withBoth.execute()).status, 'written');
@@ -84,6 +110,7 @@ test('после удаления Сущности файл её индекса 
     modelReader: reader(['Doc']),
     configReader,
     resultWriter: new DirectoryResultWriter(project),
+    clock: fixedClock,
     opensearchAdapter: new OpensearchIndexAdapter(),
   });
   assert.equal((await withoutNote.execute()).status, 'written');
@@ -127,15 +154,13 @@ test('при нарушениях каталог не меняется', async (
       }),
     },
     resultWriter: new DirectoryResultWriter(project),
+    clock: fixedClock,
     postgresqlAdapter: new LiquibaseChangelogAdapter(),
   });
 
   const output = await useCase.execute();
   assert.equal(output.status, 'violations');
   assert.equal(await readFile(join(project, 'apply-data/opensearch/doc.json'), 'utf8'), 'keep');
-  const postgresqlExists = await readdir(join(project, 'apply-data')).then(
-    (entries) => entries.includes('postgresql'),
-    () => false,
-  );
-  assert.equal(postgresqlExists, false, 'новых файлов не появилось');
+  const entries = await readdir(join(project, 'apply-data'));
+  assert.deepEqual(entries, ['opensearch'], 'новых файлов не появилось');
 });
