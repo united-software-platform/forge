@@ -28,6 +28,10 @@ run = "npx tsc --noEmit && node --test tests/data-model/*.test.ts"
 description = "Проверить границы кода src/: самопроверка правил на заведомо внесённых нарушениях, затем npx eslint src (направления зависимостей слоёв и контекстов, публичные входы, манифест зависимостей)"
 run = "node scripts/arch-lint-selfcheck.mjs && npx eslint src"
 
+[tasks.docs-check]
+description = "Проверить ссылки и якоря в документах: AGENTS.md, GLOSSARY.md, CONTRIBUTING.md и docs/ — относительные пути и заголовки целей (цели .tessera ставятся задачей init-tessera-rules)"
+run = "node scripts/check-links.mjs . AGENTS.md GLOSSARY.md CONTRIBUTING.md docs/reference.md docs/adr/*.md"
+
 [tasks.init-tessera-rules]
 description = "Подключить правила tessera: минимальный состав (без formular и mattpocock-skills)"
 run = "curl -fsSL https://raw.githubusercontent.com/united-software-platform/tessera/main/scripts/install.sh | bash -s -- --components tessera --scope project --rules all --yes"
