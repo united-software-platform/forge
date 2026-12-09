@@ -522,11 +522,17 @@ try {
         await artifact.file("changelog", `${project}/apply-data/changelogs/root-changelog.xml`, {
           title: "Данные наката: корневой changelog",
         });
+        // Id артефакта — константа: счётчик changeset уходит в заголовок версии.
+        // Файлы одного id публикуются версиями; лимит версий артефакта — 16.
         const sqlFiles = await files.glob(`${project}/apply-data/changelogs/objects/**/*.sql`);
-        for (const [index, path] of sqlFiles.entries()) {
-          await artifact.file(`changelog-objects-${index + 1}`, path, {
-            title: `Данные наката: changeset ${index + 1}/${sqlFiles.length}`,
-          });
+        if (sqlFiles.length > 16) {
+          notCovered.push(`changeset-файлы не опубликованы: их ${sqlFiles.length} — больше лимита версий артефакта`);
+        } else {
+          for (const [index, path] of sqlFiles.entries()) {
+            await artifact.file("changelog-objects", path, {
+              title: `Данные наката: changeset ${index + 1}/${sqlFiles.length}`,
+            });
+          }
         }
       } catch {
         notCovered.push("данные наката не опубликованы: changelog не читается");
