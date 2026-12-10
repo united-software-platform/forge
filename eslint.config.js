@@ -1,9 +1,9 @@
 // Проверка границ кода src/ в раскладке деревом: корень src/data-model/,
 // операции и служебный каталог внутри корня. Направление зависимостей между
 // слоями и операциями, запрет чужих внутренностей, инверсия зависимостей.
-// Спеки способности architecture-boundaries изменений context-boundaries
-// и subject-root-layout. Самопроверка правил — задачей mise arch-lint;
-// здесь только конфиг.
+// Спеки способности architecture-boundaries изменений context-boundaries,
+// subject-root-layout и work-order-mcp. Самопроверка правил — задачей mise
+// arch-lint; здесь только конфиг.
 import { builtinModules } from 'node:module';
 import tsParser from '@typescript-eslint/parser';
 import boundariesPlugin from 'eslint-plugin-boundaries';
@@ -47,13 +47,13 @@ export default [
         // Служебный каталог внутри корня: src/data-model/shared, включая его index.ts.
         { type: 'shared-code', pattern: 'src/data-model/shared' },
         // Файл команды операции: src/data-model/<операция>/cli.ts.
-        { type: 'cli', pattern: 'src/data-model/{data-modeling,verification,apply}/cli.ts', capture: ['operation'], mode: 'file' },
+        { type: 'cli', pattern: 'src/data-model/{data-modeling,verification,apply,work-orders}/cli.ts', capture: ['operation'], mode: 'file' },
         // Публичный вход операции: src/data-model/<операция>/index.ts.
-        { type: 'entry', pattern: 'src/data-model/{data-modeling,verification,apply}/index.ts', capture: ['operation'], mode: 'file' },
+        { type: 'entry', pattern: 'src/data-model/{data-modeling,verification,apply,work-orders}/index.ts', capture: ['operation'], mode: 'file' },
         // Слои операции: src/data-model/<операция>/{domain,application,infrastructure}.
-        { type: 'domain', pattern: 'src/data-model/{data-modeling,verification,apply}/domain', capture: ['operation'] },
-        { type: 'application', pattern: 'src/data-model/{data-modeling,verification,apply}/application', capture: ['operation'] },
-        { type: 'infrastructure', pattern: 'src/data-model/{data-modeling,verification,apply}/infrastructure', capture: ['operation'] },
+        { type: 'domain', pattern: 'src/data-model/{data-modeling,verification,apply,work-orders}/domain', capture: ['operation'] },
+        { type: 'application', pattern: 'src/data-model/{data-modeling,verification,apply,work-orders}/application', capture: ['operation'] },
+        { type: 'infrastructure', pattern: 'src/data-model/{data-modeling,verification,apply,work-orders}/infrastructure', capture: ['operation'] },
         // Публичный вход корня: src/data-model/index.ts.
         { type: 'root-entry', pattern: 'src/data-model/index.ts', mode: 'file' },
         // Слои корня: src/data-model/{domain,application,infrastructure}.
@@ -161,7 +161,7 @@ export default [
                 to: {
                   element: {
                     type: 'entry',
-                    captured: { operation: ['data-modeling', 'verification'] },
+                    captured: { operation: ['data-modeling', 'verification', 'work-orders'] },
                   },
                 },
               },
@@ -180,12 +180,12 @@ export default [
                 to: {
                   element: {
                     type: 'entry',
-                    captured: { operation: 'data-modeling' },
+                    captured: { operation: ['data-modeling', 'work-orders'] },
                   },
                 },
               },
               message:
-                'Карта направлений: Сверка (verification) не зависит от Моделирования данных (data-modeling)',
+                'Карта направлений: Сверка (verification) не зависит от Моделирования данных и Наряда, найден импорт "{{to.element.captured.operation}}"',
             },
             // Карта направлений: Моделирование данных зависит от Сверки и Модели данных.
             {
@@ -199,12 +199,31 @@ export default [
                 to: {
                   element: {
                     type: 'entry',
-                    captured: { operation: 'apply' },
+                    captured: { operation: ['apply', 'work-orders'] },
                   },
                 },
               },
               message:
-                'Карта направлений: Моделирование данных (data-modeling) не зависит от Наката (apply)',
+                'Карта направлений: Моделирование данных (data-modeling) не зависит от Наката и Наряда, найден импорт "{{to.element.captured.operation}}"',
+            },
+            // Карта направлений: Наряд зависит только от Наката.
+            {
+              from: {
+                element: {
+                  type: ['domain', 'application', 'infrastructure', 'cli', 'entry'],
+                  captured: { operation: 'work-orders' },
+                },
+              },
+              disallow: {
+                to: {
+                  element: {
+                    type: 'entry',
+                    captured: { operation: ['data-modeling', 'verification'] },
+                  },
+                },
+              },
+              message:
+                'Карта направлений: Наряд (work-orders) зависит только от Наката (apply), найден импорт "{{to.element.captured.operation}}"',
             },
             // Служебный код не импортирует корень и операции; обратное разрешено.
             {

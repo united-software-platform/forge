@@ -1,0 +1,131 @@
+// Задача 2.2: инфраструктура комплекта на временных каталогах — источник
+// раскладки читает проект (apply-data/ в каталоге) и снимок (сам каталог),
+// пакеты драйвера копируются из liquibase_libs/, писатель собирает манифест
+// и шаблоны README.md и apply.sh; в шаблонах нет секретов.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DirectoryLayoutSource } from '../../../src/data-model/apply/infrastructure/kit/source.ts';
+import { DirectoryKitWriter } from '../../../src/data-model/apply/infrastructure/kit/writer.ts';
+import { renderApplyScript, renderKitReadme } from '../../../src/data-model/apply/infrastructure/kit/templates.ts';
+
+async function makeDir(): Promise<string> {
+  return mkdtemp(join(tmpdir(), 'forge-kit-infra-'));
+}
+
+async function writeProject(): Promise<string> {
+  const project = await makeDir();
+  await mkdir(join(project, 'apply-data/changelogs/objects/types'), { recursive: true });
+  await mkdir(join(project, 'apply-data/opensearch'), { recursive: true });
+  await writeFile(join(project, 'apply-data/changelogs/root-changelog.xml'), 'root\n');
+  await writeFile(join(project, 'apply-data/changelogs/objects/types/Version20261210000000_create_type_status.sql'), 'CREATE TYPE;\n');
+  await writeFile(join(project, 'apply-data/opensearch/order.json'), '{}\n');
+  return project;
+}
+
+async function makeLibs(): Promise<string> {
+  const libs = await makeDir();
+  await writeFile(join(libs, 'postgresql-42.7.14.jar'), 'fake-jar-bytes');
+  return libs;
+}
+
+test('источник: моделируемый проект — раскладка в apply-data/ каталога', async () => {
+  const project = await writeProject();
+  const source = new DirectoryLayoutSource({ resultDir: project, liquibaseLibsDir: await makeLibs() });
+
+  const layout = await source.read();
+  assert.deepEqual(
+    layout.dataFiles.map((f) => f.path),
+    ['changelogs/objects/types/Version20261210000000_create_type_status.sql', 'changelogs/root-changelog.xml', 'opensearch/order.json'],
+  );
+  assert.deepEqual(new TextDecoder().decode(layout.dataFiles[1].bytes), 'root\n');
+});
+
+test('источник: снимок — раскладка в самом каталоге', async () => {
+  const project = await writeProject();
+  const snapshot = join(project, 'apply-data');
+  const source = new DirectoryLayoutSource({ resultDir: snapshot, liquibaseLibsDir: await makeLibs() });
+
+  const layout = await source.read();
+  assert.ok(layout.dataFiles.some((f) => f.path === 'changelogs/root-changelog.xml'));
+  assert.ok(layout.dataFiles.some((f) => f.path === 'opensearch/order.json'));
+});
+
+test('источник: пакеты драйвера идут из liquibase_libs/ с путями комплекта', async () => {
+  const project = await writeProject();
+  const source = new DirectoryLayoutSource({ resultDir: project, liquibaseLibsDir: await makeLibs() });
+
+  const layout = await source.read();
+  assert.deepEqual(layout.driverFiles.map((f) => f.path), ['liquibase_libs/postgresql-42.7.14.jar']);
+  assert.deepEqual(new TextDecoder().decode(layout.driverFiles[0].bytes), 'fake-jar-bytes');
+});
+
+test('источник: liquibase_libs/ пуст — ошибка окружения с подсказкой', async () => {
+  const project = await writeProject();
+  const emptyLibs = await makeDir();
+  const source = new DirectoryLayoutSource({ resultDir: project, liquibaseLibsDir: emptyLibs });
+
+  await assert.rejects(source.read(), /liquibase_libs.*пуст.*model-apply-data-setup/s);
+});
+
+test('источник: liquibase_libs/ нет — ошибка окружения с подсказкой', async () => {
+  const project = await writeProject();
+  const source = new DirectoryLayoutSource({
+    resultDir: project,
+    liquibaseLibsDir: join(project, 'no-libs'),
+  });
+
+  await assert.rejects(source.read(), /не найден.*model-apply-data-setup/s);
+});
+
+test('писатель: apply.sh исполняемый, манифест последний, README на месте', async () => {
+  const dest = await makeDir();
+  const writer = new DirectoryKitWriter(dest);
+  const manifest = await writer.write({
+    origin: 'снимок',
+    dataFiles: [
+      { path: 'changelogs/root-changelog.xml', bytes: new TextEncoder().encode('root\n') },
+      { path: 'opensearch/order.json', bytes: new TextEncoder().encode('{}\n') },
+    ],
+    driverFiles: [{ path: 'liquibase_libs/postgresql-42.7.14.jar', bytes: new TextEncoder().encode('jar') }],
+  });
+
+  const scriptStat = await stat(join(dest, 'apply.sh'));
+  assert.ok(scriptStat.mode & 0o111, 'apply.sh исполняемый');
+  const readme = await readFile(join(dest, 'README.md'), 'utf8');
+  assert.match(readme, /Комплект Данных наката/);
+  assert.match(readme, /Происхождение: снимок/);
+  assert.deepEqual(
+    manifest.files.map((f) => f.path).sort(),
+    ['README.md', 'apply.sh', 'changelogs/root-changelog.xml', 'liquibase_libs/postgresql-42.7.14.jar', 'opensearch/order.json'],
+  );
+});
+
+test('шаблоны: секретов нет — только имена переменных окружения', async () => {
+  const readme = renderKitReadme('снимок');
+  const script = renderApplyScript();
+  for (const content of [readme, script]) {
+    for (const secretName of ['ZAI_AUTH_TOKEN', 'OPENSEARCH_ADMIN_PASSWORD', 'POSTGRES_PASSWORD']) {
+      assert.equal(content.includes(secretName), false, `секрет ${secretName} в шаблоне`);
+    }
+    // Значений секретов нет: имя переменной встречается только с плейсхолдером.
+    for (const match of content.matchAll(/[A-Z_]*PASSWORD="([^"]*)"/g)) {
+      assert.notEqual(match[1], '', 'пустой плейсхолдер');
+      assert.match(match[1], /^(\$|\{)/, `значение секрета в шаблоне: ${match[0]}`);
+    }
+  }
+  assert.match(script, /LIQUIBASE_COMMAND_PASSWORD/);
+  assert.match(script, /KIT_OPENSEARCH_PASSWORD/);
+});
+
+test('сценарий наката: аргумент не принимается, пароль — переменной окружения', async () => {
+  const script = renderApplyScript();
+  assert.match(script, /if \[ "\$\#" -ne 0 \]/);
+  assert.match(script, /пароль.*переменной окружения/i);
+  assert.match(script, /liquibase update/);
+  assert.match(script, /--changelog-file=changelogs\/root-changelog\.xml/);
+  assert.match(script, /KIT_OPENSEARCH_PREFIX\$index_name/);
+});

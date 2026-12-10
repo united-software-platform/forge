@@ -14,7 +14,8 @@ const sandbox = join(forgeRoot, '.tmp', 'arch-lint-selfcheck');
 
 const STUB = '// Цель примера нарушения: файл существует, чтобы импорт разрешился.\n';
 
-/** Пример нарушения: файл песочницы, содержимое и признак найденного правила. */
+/** Пример проверки: файл песочницы, содержимое и признак найденного правила.
+ *  valid-пример — верный импорт: нарушений быть не должно. */
 const EXAMPLES = [
   {
     rule: 'Домен операции не зависит от Приложения',
@@ -57,6 +58,36 @@ const EXAMPLES = [
     file: 'src/data-model/apply/application/example-map-apply.ts',
     content: "import { x } from '../../verification/index.ts';\n",
     expect: 'Карта направлений: Накат (apply) зависит только',
+  },
+  {
+    rule: 'Карта: верный импорт публичного входа Наката из Наряда',
+    file: 'src/data-model/work-orders/application/example-map-order-apply.ts',
+    content: "import { x } from '../../apply/index.ts';\n",
+    valid: true,
+  },
+  {
+    rule: 'Карта: Наряд не зависит от Сверки — даже через публичный вход',
+    file: 'src/data-model/work-orders/application/example-map-order-verification.ts',
+    content: "import { x } from '../../verification/index.ts';\n",
+    expect: 'Карта направлений: Наряд (work-orders) зависит только от Наката',
+  },
+  {
+    rule: 'Чужая операция: Наряд импортирует внутренности Наката',
+    file: 'src/data-model/work-orders/application/example-order-apply-internals.ts',
+    content: "import { x } from '../../apply/domain/postgresql.ts';\n",
+    expect: 'Чужая операция: "work-orders" импортирует внутренности "apply"',
+  },
+  {
+    rule: 'Карта: Накат не импортирует Наряд',
+    file: 'src/data-model/apply/application/example-map-apply-order.ts',
+    content: "import { x } from '../../work-orders/index.ts';\n",
+    expect: 'Карта направлений: Накат (apply) зависит только',
+  },
+  {
+    rule: 'Карта: Сверка не импортирует Наряд',
+    file: 'src/data-model/verification/application/example-map-verification-order.ts',
+    content: "import { x } from '../../work-orders/index.ts';\n",
+    expect: 'Карта направлений: Сверка (verification) не зависит',
   },
   {
     rule: 'Карта: Сверка не зависит от Моделирования данных',
@@ -137,6 +168,7 @@ const STUBS = [
   'src/data-model/apply/index.ts',
   'src/data-model/verification/index.ts',
   'src/data-model/data-modeling/index.ts',
+  'src/data-model/work-orders/index.ts',
   'src/data-model/domain/naming.ts',
 ];
 
@@ -198,8 +230,15 @@ async function main() {
   }
 
   const missed = [];
+  const unexpected = [];
   for (const example of EXAMPLES) {
     const messages = messagesByFile.get(example.file) ?? [];
+    if (example.valid) {
+      if (messages.length > 0) {
+        unexpected.push(`${example.rule}: ${messages.map((m) => m.message).join('; ')}`);
+      }
+      continue;
+    }
     const found = messages.some((message) => {
       if (example.ruleId !== undefined) {
         if (message.ruleId !== example.ruleId) {
@@ -224,7 +263,12 @@ async function main() {
     );
   }
 
-  console.log(`Самопроверка правил: ${EXAMPLES.length} правил найдены на внесённых нарушениях.`);
+  if (unexpected.length > 0) {
+    fail(`верные импорты дали нарушения:\n${unexpected.map((line) => `  — ${line}`).join('\n')}`);
+  }
+
+  const violations = EXAMPLES.filter((example) => !example.valid).length;
+  console.log(`Самопроверка правил: ${violations} правил найдены на внесённых нарушениях, ${EXAMPLES.length - violations} верных импорта без нарушений.`);
 }
 
 await main();

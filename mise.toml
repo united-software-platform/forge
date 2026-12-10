@@ -45,12 +45,12 @@ description = "Подготовить вывод данных наката: npm 
 run = "npm ci && rm -rf liquibase_libs && liquibase lpm install"
 
 [tasks.model-apply-data]
-description = "Вывести данные наката: node src/data-model/apply/cli.ts; аргумент после -- задаёт каталог моделируемого проекта (единственный аргумент команды), по умолчанию текущий; отметку времени в именах файлов Инструмент ставит сам"
+description = "Вывести данные наката: node src/data-model/apply/cli.ts; аргумент после -- задаёт каталог моделируемого проекта, по умолчанию текущий; отметку времени в именах файлов Инструмент ставит сам; той же командой с export --dest <каталог> собирается комплект Данных наката для проекта-потребителя"
 run = "node src/data-model/apply/cli.ts"
 
 [tasks.model-apply-data-check]
-description = "Проверить вывод данных наката: tsc --noEmit, node --test, затем доказательство «рабочая» на службах окружения PostgreSQL и OpenSearch (env-up)"
-run = "npx tsc --noEmit && node --test tests/data-model/apply/ && node tests/data-model/apply/working-check.ts"
+description = "Проверить вывод данных наката: tsc --noEmit, node --test, затем доказательства «рабочая» вывода и комплекта Данных наката на службах окружения PostgreSQL и OpenSearch (env-up)"
+run = "npx tsc --noEmit && node --test tests/data-model/apply/ && node tests/data-model/apply/working-check.ts && node tests/data-model/apply/kit-working-check.ts"
 
 [tasks.model-db-verify]
 description = "Сверить Модель из базы данных с черновиком: node src/data-model/verification/cli.ts; аргумент после -- задаёт каталог моделируемого проекта, далее --target postgresql|opensearch и координаты"
@@ -59,6 +59,18 @@ run = "node src/data-model/verification/cli.ts"
 [tasks.model-db-verify-check]
 description = "Проверить сверку Модели из базы данных: tsc --noEmit, node --test, затем доказательство «рабочая» на службах окружения PostgreSQL и OpenSearch (env-up)"
 run = "npx tsc --noEmit && node --test tests/data-model/verification/ && node tests/data-model/verification/working-check.ts"
+
+[tasks.work-order-mcp]
+description = "Запустить MCP-сервер Нарядов на stdio: node src/data-model/work-orders/cli.ts serve; сервер запускается MCP-клиентом; флаги после --: --dest-root <каталог> (повторяется), --work-orders-dir <каталог>"
+run = "node src/data-model/work-orders/cli.ts serve"
+
+[tasks.work-order-serve]
+description = "Запустить MCP-сервер Нарядов на Streamable HTTP 127.0.0.1:8765: токен — переменная WORK_ORDER_HTTP_TOKEN, без неё сервер не стартует; корни записи комплекта — --dest-root после --"
+run = "node src/data-model/work-orders/cli.ts serve --http 127.0.0.1:8765"
+
+[tasks.work-order-check]
+description = "Проверить контекст «Наряд»: tsc --noEmit, затем node --test — домен, сценарии, инфраструктура, MCP-сервер и сквозной тест на подставном сеансе (без квоты)"
+run = "npx tsc --noEmit && node --test tests/data-model/work-orders/"
 
 [tasks.openspec-init]
 description = "Развернуть инструменты SDD: openspec init (--scope project; --tools <харнес|all|none> — умолчание claude, напр. --tools zcode или --tools claude,zcode)"
