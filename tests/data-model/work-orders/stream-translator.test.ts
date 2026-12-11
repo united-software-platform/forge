@@ -1,7 +1,10 @@
-// Задача 5.2: переводчик строк журнала — события по таблице D4, строки
-// чужого запуска пропускаются, неизвестный тип пропущен и посчитан,
+// Задача 5.2 (work-order-mcp): переводчик строк журнала — события по таблице
+// D4, строки чужого запуска пропускаются, неизвестный тип пропущен и посчитан,
 // нераспознанное первое предложение conclusion даёт неопределённый исход,
-// фикстуры не содержат секретов.
+// фикстуры не содержат секретов. Задачи 2.1–2.2 (work-order-remote-parity):
+// три класса строк по таблице D18 — переводимые, известные-пропускаемые
+// и нераспознанные; фикстуры узлов, известных событий и находки из журналов
+// реальных нарядов.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -116,7 +119,7 @@ test('нераспознанное первое предложение conclusio
 test('неизвестный тип и битая строка — пропущены и посчитаны', async () => {
   const context = await fixtureContext();
   const unknownType = translateJournalLine(
-    JSON.stringify({ type: 'workflow.run.progress', payload: { runId: context.runId, eventType: 'node-queued', payload: {} } }),
+    JSON.stringify({ type: 'workflow.run.progress', payload: { runId: context.runId, eventType: 'node-panicked', payload: {} } }),
     context,
   );
   assert.equal(unknownType.event, undefined);
@@ -152,6 +155,95 @@ test('записи супервизора: heartbeat, старт, выход п�
   const exit = translateJournalLine('{"supervisor":"process-exit","ts":2,"code":1,"signal":null}', context);
   assert.equal(exit.event?.type, 'process-exited');
   assert.equal(exit.supervisorAt, 2);
+  if (exit.event?.type === 'process-exited') {
+    assert.equal(exit.event.stopped, undefined);
+  }
+});
+
+test('узлы: node-dispatched → node-started, node-progress и node-settled', async () => {
+  const context = await fixtureRunContext('run-nodes.ndjson');
+  const translated = (await fixtureLines('run-nodes.ndjson')).map((line) => translateJournalLine(line, context));
+
+  const started = translated[0].event;
+  assert.equal(started?.type, 'node-started', 'node-dispatched с именем LLM-агента');
+  if (started?.type === 'node-started') {
+    assert.equal(started.instance, 'ask#1:1');
+    assert.equal(started.agentName, 'Аналитик');
+    assert.equal(started.stage, 'Шаг 1. Сформировать черновик из Намерения');
+  }
+
+  // Узел без имени LLM-агента — команда процесса: события нет, не считается.
+  assert.equal(translated[1].event, undefined, 'без LLM-агента нет node-started');
+  assert.equal(translated[1].unrecognized, undefined);
+
+  const progressed = translated[2].event;
+  assert.equal(progressed?.type, 'node-progressed');
+  if (progressed?.type === 'node-progressed') {
+    assert.equal(progressed.instance, 'ask#1:1');
+    assert.equal(progressed.toolCalls, 17);
+    assert.equal(progressed.lastTool, 'submit_result');
+  }
+
+  assert.equal(translated[3].event?.type, 'node-settled', 'выход узла с LLM-агентом');
+  assert.equal(translated[4].event?.type, 'node-settled', 'выход узла без LLM-агента');
+});
+
+test('известные события сеанса пропускаются без счёта — все семь типов', async () => {
+  const context = await fixtureRunContext('run-known.ndjson');
+  const lines = await fixtureLines('run-known.ndjson');
+  const types = lines.map((line) => (JSON.parse(line) as { payload: { eventType: string } }).payload.eventType);
+  assert.deepEqual([...new Set(types)].sort(), [
+    'actor-created',
+    'artifact-published',
+    'node-executing',
+    'node-queued',
+    'run-settled',
+    'run-started',
+    'usage-updated',
+  ]);
+  for (const line of lines) {
+    const translated = translateJournalLine(line, context);
+    assert.equal(translated.event, undefined, line);
+    assert.equal(translated.unrecognized, undefined, line);
+  }
+});
+
+test('находка: строка report → finding-reported с целью и попыткой', async () => {
+  const context = await fixtureRunContext('run-finding.ndjson');
+  const [line] = await fixtureLines('run-finding.ndjson');
+  const event = translateJournalLine(line, context).event;
+  assert.equal(event?.type, 'finding-reported');
+  if (event?.type === 'finding-reported') {
+    assert.equal(event.finding, 'Сверка 3, postgresql, попытка 1: в таблице user нет колонки email');
+  }
+});
+
+test('строку таблицы решает форма item — artifactId не обязан быть attempts', async () => {
+  const context = await fixtureContext();
+  const line = JSON.stringify({
+    type: 'workflow.run.progress',
+    payload: { runId: context.runId, eventType: 'report', payload: { artifactId: 'other', item: { attempt: 2, stage: 'накат', result: 'применено' } } },
+  });
+  assert.equal(translateJournalLine(line, context).event?.type, 'stage-reported');
+});
+
+test('записи супервизора: снимок стоп-знака, сигнал остановки, выход с признаком', () => {
+  const context: TranslationContext = { runId: null, sessionId: null };
+  const snapshot = translateJournalLine('{"supervisor":"stop-snapshot","ts":11}', context);
+  assert.equal(snapshot.supervisorAt, 11);
+  assert.equal(snapshot.event, undefined);
+  assert.equal(snapshot.unrecognized, undefined);
+
+  const requested = translateJournalLine('{"supervisor":"stop-requested","ts":12}', context);
+  assert.equal(requested.supervisorAt, 12);
+  assert.equal(requested.unrecognized, undefined);
+
+  const stopped = translateJournalLine('{"supervisor":"process-exit","ts":13,"code":null,"signal":"SIGKILL","stopped":true}', context);
+  assert.equal(stopped.event?.type, 'process-exited');
+  assert.equal(stopped.supervisorAt, 13);
+  if (stopped.event?.type === 'process-exited') {
+    assert.equal(stopped.event.stopped, true);
+  }
 });
 
 test('фикстуры не содержат секретов', async () => {
@@ -160,6 +252,42 @@ test('фикстуры не содержат секретов', async () => {
     const content = await readFile(join(fixtures, name), 'utf8');
     for (const secret of ['ZAI_AUTH_TOKEN', 'POSTGRES_PASSWORD', 'OPENSEARCH_ADMIN_PASSWORD', 'Bearer ']) {
       assert.equal(content.includes(secret), false, `${secret} в ${name}`);
+    }
+  }
+});
+
+/** Контекст по строкам самой фикстуры: идентификатор запуска — из строк;
+ *  уведомлений в новых фикстурах нет — сеанс не важен. */
+async function fixtureRunContext(name: string): Promise<TranslationContext> {
+  const lines = await fixtureLines(name);
+  const runId = lines
+    .map((line) => JSON.parse(line) as { payload?: { runId?: string } })
+    .find((parsed) => parsed.payload?.runId !== undefined)?.payload?.runId ?? null;
+  return { runId, sessionId: null };
+}
+
+test('новые фикстуры: каждая строка переводится без падения (задача 2.1)', async () => {
+  for (const name of ['run-nodes.ndjson', 'run-known.ndjson', 'run-finding.ndjson']) {
+    const context = await fixtureRunContext(name);
+    const lines = await fixtureLines(name);
+    assert.ok(lines.length > 0, `${name} не пуста`);
+    for (const line of lines) {
+      translateJournalLine(line, context);
+    }
+  }
+});
+
+test('новые фикстуры: задания субагентов скрыты заглушками', async () => {
+  const stub = /^Заглушка: /;
+  for (const name of ['run-nodes.ndjson', 'run-known.ndjson']) {
+    for (const line of await fixtureLines(name)) {
+      const parsed = JSON.parse(line) as {
+        payload?: { payload?: { instructionsHead?: unknown; persona?: { system?: unknown } } };
+      };
+      const head = parsed.payload?.payload?.instructionsHead;
+      if (head !== undefined) assert.match(String(head), stub);
+      const system = parsed.payload?.payload?.persona?.system;
+      if (system !== undefined) assert.match(String(system), stub);
     }
   }
 });

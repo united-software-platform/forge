@@ -1,15 +1,18 @@
 // Подставные порты Приложения «Наряда» для тестов сценариев: хранилище
 // и репозиторий записей в памяти с той же семантикой редакций, журнал
 // в памяти (смещение — число свёрнутых строк), часы, идентификаторы,
-// запуск супервизора и сигнал решения.
+// запуск супервизора, сигнал решения, читатель файлов стоп-знака
+// и сигнал остановки.
 
 import type { WorkOrder } from '../../../src/data-model/work-orders/domain/work-order.ts';
 import type { WorkOrderRecord } from '../../../src/data-model/work-orders/domain/work-order.ts';
-import type { WorkOrderRepository } from '../../../src/data-model/work-orders/domain/work-order-repository.ts';
+import type { StopSignFile, WorkOrderRepository } from '../../../src/data-model/work-orders/domain/work-order-repository.ts';
 import type {
   DecisionSignal,
   JournalReader,
   JournalTail,
+  StopSignFilesReader,
+  StopSignal,
   SupervisorLauncher,
   TranslatedLine,
   WorkOrderClock,
@@ -128,6 +131,48 @@ export class StubDecisionSignal implements DecisionSignal {
 
   async sessionWaiting(): Promise<boolean> {
     return this.waitingResult;
+  }
+}
+
+/** Подставной читатель файлов стоп-знака: снимки по идентификатору вопроса,
+ *  неизвестный вопрос и заданный отказ — отказы. */
+export class StubStopSignFiles implements StopSignFilesReader {
+  readonly snapshots = new Map<string, { draft: StopSignFile[]; applyData: StopSignFile[] }>();
+  readonly readLog: { workOrderId: string; runNumber: number; questionId: string }[] = [];
+  refusedReason: string | undefined;
+
+  async read(input: {
+    readonly workOrderId: string;
+    readonly runNumber: number;
+    readonly questionId: string;
+  }): Promise<
+    | { readonly status: 'files'; readonly draft: readonly StopSignFile[]; readonly applyData: readonly StopSignFile[] }
+    | { readonly status: 'refused'; readonly reason: string }
+  > {
+    this.readLog.push({ workOrderId: input.workOrderId, runNumber: input.runNumber, questionId: input.questionId });
+    if (this.refusedReason !== undefined) {
+      return { status: 'refused', reason: this.refusedReason };
+    }
+    const snapshot = this.snapshots.get(input.questionId);
+    if (snapshot === undefined) {
+      return { status: 'refused', reason: `снимок стоп-знака не сделан: ${input.questionId}` };
+    }
+    return { status: 'files', draft: snapshot.draft, applyData: snapshot.applyData };
+  }
+}
+
+/** Подставной сигнал остановки: запоминает поданные сигналы, выход —
+ *  по конфигурации. */
+export class StubStopSignal implements StopSignal {
+  readonly requested: { workOrderId: string; runNumber: number }[] = [];
+  exitedResult = false;
+
+  async request(workOrderId: string, runNumber: number): Promise<void> {
+    this.requested.push({ workOrderId, runNumber });
+  }
+
+  async awaitExited(): Promise<boolean> {
+    return this.exitedResult;
   }
 }
 

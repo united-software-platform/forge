@@ -6,9 +6,11 @@
 // чтение каталога объявлено портом Приложения (CQRS-003).
 
 import type {
+  NodeActivity,
   PassedStage,
   PendingQuestion,
   RecordedDecision,
+  StopSignNumber,
   WorkOrder,
   WorkOrderLaunchArguments,
   WorkOrderOutcome,
@@ -31,6 +33,15 @@ export interface PendingQuestionView {
   readonly sessionWaiting: boolean;
 }
 
+/** Строка перечня стоп-знаков в модели чтения: идентификатор вопроса,
+ *  номер стоп-знака, номер попытки и передано ли решение (D18). */
+export interface StopSignView {
+  readonly questionId: string;
+  readonly stopSign: StopSignNumber;
+  readonly attempt: number;
+  readonly decided: boolean;
+}
+
 /** Модель чтения состояния Наряда — ответ инструмента get_work_order. */
 export interface WorkOrderView {
   readonly id: string;
@@ -50,6 +61,38 @@ export interface WorkOrderView {
   readonly outcome: WorkOrderOutcome | null;
   readonly outcomeReason: string | null;
   readonly report: WorkOrderReport | null;
+  /** Сообщения хода процесса — 200 последних, в порядке появления (D18). */
+  readonly log: readonly string[];
+  /** Работающие узлы процесса — LLM-агенты на этапах (D18). */
+  readonly activity: readonly NodeActivity[];
+  /** Находки запуска — 200 последних (D18). */
+  readonly findings: readonly string[];
+  /** Стоп-знаки текущего запуска (D18). */
+  readonly stopSigns: readonly StopSignView[];
   /** Строки знакомого типа в непривычной форме — считаются и показываются. */
   readonly unrecognizedLines: number;
+}
+
+/** Файл стоп-знака — материал дословно (D17): путь относительно каталога
+ *  проекта, контрольная сумма, размер и содержимое. */
+export interface StopSignFile {
+  readonly path: string;
+  readonly sha256: string;
+  readonly size: number;
+  readonly content: string;
+}
+
+/** Модель чтения инструмента стоп-знака (D17): вопрос, отчёт, признак
+ *  ожидания сеансом, решение и ответ, если они были, и файлы — черновик
+ *  на каждом стоп-знаке, Данные наката на стоп-знаках 2 и 3. */
+export interface WorkOrderStopSignView {
+  readonly questionId: string;
+  readonly stopSign: StopSignNumber;
+  readonly attempt: number;
+  readonly question: string;
+  readonly report: string;
+  readonly sessionWaiting: boolean;
+  readonly decision: RecordedDecision | null;
+  readonly draft: readonly StopSignFile[];
+  readonly applyData: readonly StopSignFile[];
 }

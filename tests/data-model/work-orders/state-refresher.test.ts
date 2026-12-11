@@ -1,6 +1,10 @@
-// Задача 4.3: дочитывание состояния — запись, журнал со смещения свёртки,
-// события к записи; распознавание прерывания: process-exit без итога,
-// молчание супервизора дольше 90 с, исход не распознан.
+// Задача 4.3 (work-order-mcp): дочитывание состояния — запись, журнал
+// со смещения свёртки, события к записи; распознавание прерывания:
+// process-exit без итога, молчание супервизора дольше 90 с, исход
+// не распознан. Задача 2.3 (work-order-remote-parity): работающие узлы
+// и перечень стоп-знаков переживают свёртку — узел, начатый до смещения,
+// остаётся в записи до node-settled; нераспознанные считаются только
+// по новым строкам.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -117,12 +121,68 @@ test('прерывание: исход не распознан — «прерв�
   assert.equal(fresh?.toRecord().report?.conclusion, 'Непривычное заключение');
 });
 
-test('нераспознанные строки считаются и возвращаются числом', async () => {
+test('нераспознанные строки считаются и возвращаются числом — только по новым', async () => {
   const order = runningOrder();
   const { refresher, journal } = harness(order);
   push(journal, 'wo-1', 1, [{ unrecognized: true }, { unrecognized: true }, { event: { type: 'run-logged', message: 'x' } }]);
-  const { unrecognizedLines } = await refresher.refresh('wo-1');
-  assert.equal(unrecognizedLines, 2);
+  const first = await refresher.refresh('wo-1');
+  assert.equal(first.unrecognizedLines, 2);
+
+  // Повторное дочитывание без новых строк ничего не считает.
+  const second = await refresher.refresh('wo-1');
+  assert.equal(second.unrecognizedLines, 0);
+
+  push(journal, 'wo-1', 1, [{ unrecognized: true }]);
+  const third = await refresher.refresh('wo-1');
+  assert.equal(third.unrecognizedLines, 1);
+});
+
+test('ход: узел, начатый до свёртки, остаётся в записи до node-settled', async () => {
+  const order = runningOrder();
+  const { refresher, journal } = harness(order);
+  push(journal, 'wo-1', 1, [
+    { event: { type: 'node-started', instance: 'ask#1:1', agentName: 'Аналитик', stage: 'формирование' } },
+    { event: { type: 'run-logged', message: 'начало' } },
+  ]);
+  await refresher.refresh('wo-1'); // узел начат до смещения первой свёртки
+
+  // Свёртка без строк узла: узел остаётся, прогресс его обновляет.
+  push(journal, 'wo-1', 1, [{ event: { type: 'node-progressed', instance: 'ask#1:1', toolCalls: 3, lastTool: 'Read' } }]);
+  let { order: fresh } = await refresher.refresh('wo-1');
+  assert.deepEqual(fresh?.toRecord().activity, [
+    { instance: 'ask#1:1', agentName: 'Аналитик', stage: 'формирование', toolCalls: 3, lastTool: 'Read' },
+  ]);
+
+  // Уход узла — после него перечень пуст.
+  push(journal, 'wo-1', 1, [{ event: { type: 'node-settled', instance: 'ask#1:1' } }]);
+  ({ order: fresh } = await refresher.refresh('wo-1'));
+  assert.deepEqual(fresh?.toRecord().activity, []);
+});
+
+test('ход: две свёртки подряд дают те же перечни, что одна', async () => {
+  const lines: TranslatedLine[] = [
+    { event: { type: 'stage-reported', attempt: 1, stage: 'формирование', result: 'черновик готов' } },
+    { event: { type: 'node-started', instance: 'ask#1:1', agentName: 'Аналитик', stage: 'формирование' } },
+    { event: { type: 'question-raised', questionId: 'q-1', stopSign: 1, question: 'Черновик готов?', report: 'отчёт стоп-знака' } },
+    { event: { type: 'question-resolved', questionId: 'q-1', answer: 'отвечает человек: продолжить' } },
+    { event: { type: 'run-logged', message: 'сообщение хода' } },
+  ];
+
+  const once = runningOrder('wo-once');
+  const onceHarness = harness(once);
+  push(onceHarness.journal, 'wo-once', 1, lines);
+  const { order: one } = await onceHarness.refresher.refresh('wo-once');
+
+  const twice = runningOrder('wo-twice');
+  const twiceHarness = harness(twice);
+  push(twiceHarness.journal, 'wo-twice', 1, lines.slice(0, 2));
+  await twiceHarness.refresher.refresh('wo-twice');
+  push(twiceHarness.journal, 'wo-twice', 1, lines.slice(2));
+  const { order: two } = await twiceHarness.refresher.refresh('wo-twice');
+
+  assert.deepEqual(one?.toRecord().activity, two?.toRecord().activity);
+  assert.deepEqual(one?.toRecord().stopSigns, two?.toRecord().stopSigns);
+  assert.deepEqual(one?.toRecord().log, two?.toRecord().log);
 });
 
 test('Наряда нет — order undefined', async () => {

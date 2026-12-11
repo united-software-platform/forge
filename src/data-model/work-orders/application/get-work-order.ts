@@ -2,7 +2,8 @@
 // дочитыванием журнала и возвращается моделью чтения — положение выполнения,
 // текущие этап и попытка, пройденные этапы с результатами, ожидающий
 // стоп-знак с отчётом и признаком, ждёт ли сеанс, идентификаторы запуска,
-// данные решения и отчёт после завершения.
+// данные решения, отчёт после завершения и ход запуска (D18): сообщения,
+// работающие узлы, находки и перечень стоп-знаков.
 
 import { WORK_ORDER_STATE_TITLES } from '../domain/work-order.ts';
 import type { WorkOrderView } from '../domain/work-order-repository.ts';
@@ -66,6 +67,15 @@ export class GetWorkOrderUseCase {
       outcome: record.outcome,
       outcomeReason: record.outcomeReason,
       report: record.report,
+      log: record.log,
+      activity: record.activity,
+      findings: record.findings,
+      stopSigns: record.stopSigns.map((entry) => ({
+        questionId: entry.questionId,
+        stopSign: entry.stopSign,
+        attempt: entry.attempt,
+        decided: entry.decided,
+      })),
       unrecognizedLines,
     };
     return { status: 'view', view };

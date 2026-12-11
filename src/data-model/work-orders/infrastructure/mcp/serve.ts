@@ -10,7 +10,9 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CreateWorkOrderUseCase } from '../../application/create-work-order.ts';
+import { CancelWorkOrderUseCase } from '../../application/cancel-work-order.ts';
 import { GetWorkOrderResultUseCase } from '../../application/get-work-order-result.ts';
+import { GetWorkOrderStopSignUseCase } from '../../application/get-work-order-stop-sign.ts';
 import { GetWorkOrderUseCase } from '../../application/get-work-order.ts';
 import { StartWorkOrderUseCase } from '../../application/start-work-order.ts';
 import { SubmitDecisionUseCase } from '../../application/submit-decision.ts';
@@ -19,6 +21,8 @@ import { FileWorkOrderRepository } from '../files/repository.ts';
 import { FileWorkOrderStore } from '../files/store.ts';
 import { FileJournalReader } from '../files/journal-reader.ts';
 import { FileDecisionSignal } from '../files/decision-signal.ts';
+import { FileStopSignFilesReader } from '../files/stop-sign-files.ts';
+import { FileStopSignal } from '../files/stop-signal.ts';
 import { FileSupervisorLauncher } from '../files/launcher.ts';
 import { WorkOrderKitExporter } from '../kit-exporter.ts';
 import { createWorkOrderServer, type WorkOrderServerDeps } from './server.ts';
@@ -38,6 +42,8 @@ export interface ServeOptions {
   readonly runIdTimeoutMs?: number;
   readonly pollIntervalMs?: number;
   readonly takenTimeoutMs?: number;
+  /** Ожидание выхода сеанса после сигнала остановки (D19). */
+  readonly exitTimeoutMs?: number;
 }
 
 /** Собирает сценарии над общим каталогом нарядов — сервер без состояния. */
@@ -78,6 +84,17 @@ export function buildWorkOrderServerDeps(options: ServeOptions): WorkOrderServer
       refresher,
       kitExporter: new WorkOrderKitExporter({ workOrdersDir: options.workOrdersDir }),
       destRoots: options.destRoots,
+    }),
+    stopSign: new GetWorkOrderStopSignUseCase({
+      refresher,
+      files: new FileStopSignFilesReader(options.workOrdersDir),
+      signal,
+    }),
+    cancel: new CancelWorkOrderUseCase({
+      refresher,
+      repository,
+      signal: new FileStopSignal(options.workOrdersDir),
+      exitTimeoutMs: options.exitTimeoutMs ?? 30_000,
     }),
   };
 }

@@ -1,8 +1,12 @@
-// Задача 5.4: супервизор запуска и подставной сеанс (сценарий Node,
-// печатающий фикстуру) — порождение без оболочки из корня forge, журнал
-// только разрешённых типов строк, запись каждые 30 с (здесь — чаще),
-// снимок apply-data/ по завершающему уведомлению, запись process-exit,
-// удаление файла провайдеров при любом выходе.
+// Задача 5.4 (work-order-mcp): супервизор запуска и подставной сеанс
+// (сценарий Node, печатающий фикстуру) — порождение без оболочки из корня
+// forge, журнал только разрешённых типов строк, запись каждые 30 с (здесь —
+// чаще), снимок apply-data/ по завершающему уведомлению, запись process-exit,
+// удаление файла провайдеров при любом выходе. Задачи 3.1–3.2
+// (work-order-remote-parity): снимок файлов стоп-знака в момент вопроса —
+// buf.yaml и proto/, на стоп-знаках 2 и 3 ещё apply-data/, неудача — ошибка
+// в журнале без итогового каталога; сигнал остановки — SIGTERM, затем
+// SIGKILL группе процессов, process-exit с признаком stopped.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -82,7 +86,11 @@ test('супервизор: журнал без потока моделей и �
   assert.ok(journal.includes('"kind":"terminal"'), 'итоговое уведомление записано');
   assert.ok(journal.includes('"supervisor":"process-started"'));
   assert.ok(journal.includes('"supervisor":"snapshot"'));
-  assert.ok(journal.includes('"supervisor":"process-exit"'));
+  assert.ok(journal.includes('"supervisor":"process-exit"'), 'запись выхода есть');
+  const exitRecord = journal
+    .split('\n')
+    .find((line) => line.includes('"supervisor":"process-exit"'));
+  assert.equal(exitRecord?.includes('"stopped"'), false, 'без сигнала выхода — признака остановки нет');
 
   // Снимок равен каталогу apply-data проекта.
   const snapshotRoot = await readFile(join(runDir, 'apply-data/changelogs/root-changelog.xml'));
@@ -133,4 +141,138 @@ test('супервизор: без apply-data в проекте снимок п�
   const store = new FileWorkOrderStore(box.workOrdersDir);
   const record = await store.load('wo-1');
   assert.equal(record?.state, 'running'); // состояние сворачивает сервер, не супервизор
+});
+
+/** Ждёт строку в журнале запуска — супервизор пишет асинхронно. */
+async function waitJournalContains(runDir: string, needle: string, limitMs = 5_000): Promise<string> {
+  const deadline = Date.now() + limitMs;
+  for (;;) {
+    const text = await readFile(join(runDir, 'stream.ndjson'), 'utf8').catch(() => '');
+    if (text.includes(needle)) return text;
+    if (Date.now() > deadline) throw new Error(`журнал не дождался «${needle}»`);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+/** Идентификатор группы сеанса — из записи process-started. */
+async function sessionGroupPid(runDir: string): Promise<number> {
+  const journal = await waitJournalContains(runDir, '"supervisor":"process-started"');
+  const record = journal
+    .split('\n')
+    .find((line) => line.includes('"supervisor":"process-started"'));
+  const pid = record === undefined ? undefined : (JSON.parse(record) as { pid?: number }).pid;
+  if (typeof pid !== 'number') throw new Error('в записи process-started нет pid');
+  return pid;
+}
+
+/** Ждёт, пока группа процессов исчезнет — kill с сигналом 0 бросает ошибку. */
+async function waitGroupGone(pid: number, limitMs = 3_000): Promise<void> {
+  const deadline = Date.now() + limitMs;
+  for (;;) {
+    try {
+      process.kill(-pid, 0);
+    } catch {
+      return;
+    }
+    if (Date.now() > deadline) throw new Error(`группа процессов ${pid} жива дольше предела`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+test('снимок стоп-знака: на стоп-знаке 1 без apply-data, на стоп-знаке 2 с ним', async () => {
+  const box = await sandbox('project-stops');
+  await writeFile(join(box.projectDir, 'buf.yaml'), 'version: v2\n');
+  await mkdir(join(box.projectDir, 'proto/forge/model'), { recursive: true });
+  await writeFile(join(box.projectDir, 'proto/forge/model/model.proto'), 'syntax = "proto3";\n');
+  await startedOrder(box, 'wo-1', 'project-stops');
+
+  await supervise('wo-1', {
+    workOrdersDir: box.workOrdersDir,
+    forgeRoot: box.forgeRoot,
+    env: env(box, { STUB_SESSION_STOP_SIGNS: '1,2' }),
+    providerTmpDir: box.providerDir,
+    heartbeatIntervalMs: 10_000,
+  });
+
+  const runDir = runDirPath(box.workOrdersDir, 'wo-1', 1);
+  const stops = join(runDir, 'stops');
+
+  // Стоп-знак 1: buf.yaml и proto/ — файлы равны файлам проекта.
+  const oneBuf = await readFile(join(stops, 'stub-q1/buf.yaml'));
+  assert.ok(oneBuf.equals(await readFile(join(box.projectDir, 'buf.yaml'))));
+  const oneProto = await readFile(join(stops, 'stub-q1/proto/forge/model/model.proto'));
+  assert.ok(oneProto.equals(await readFile(join(box.projectDir, 'proto/forge/model/model.proto'))));
+  assert.equal(
+    await stat(join(stops, 'stub-q1/apply-data')).catch(() => undefined),
+    undefined,
+    'на стоп-знаке 1 apply-data не снимается',
+  );
+
+  // Стоп-знак 2: ещё apply-data/.
+  assert.notEqual(
+    await stat(join(stops, 'stub-q2/apply-data/changelogs/root-changelog.xml')).catch(() => undefined),
+    undefined,
+    'на стоп-знаке 2 apply-data в снимке',
+  );
+
+  const journal = await readFile(join(runDir, 'stream.ndjson'), 'utf8');
+  assert.ok(journal.includes('"supervisor":"stop-snapshot"'), 'записи о снимках в журнале');
+  assert.equal(journal.includes('"error"'), false, 'съёмка удачная — ошибки в журнале нет');
+});
+
+test('снимок стоп-знака: неудача — ошибка в журнале, итогового каталога нет', async () => {
+  const box = await sandbox('project-broken');
+  await rm(join(box.projectDir, 'apply-data'), { recursive: true, force: true });
+  await startedOrder(box, 'wo-1', 'project-broken');
+
+  await supervise('wo-1', {
+    workOrdersDir: box.workOrdersDir,
+    forgeRoot: box.forgeRoot,
+    env: env(box, { STUB_SESSION_STOP_SIGNS: '2' }),
+    providerTmpDir: box.providerDir,
+    heartbeatIntervalMs: 10_000,
+  });
+
+  const runDir = runDirPath(box.workOrdersDir, 'wo-1', 1);
+  const journal = await readFile(join(runDir, 'stream.ndjson'), 'utf8');
+  const record = journal
+    .split('\n')
+    .find((line) => line.includes('"supervisor":"stop-snapshot"') && line.includes('stub-q2'));
+  assert.ok(record !== undefined, 'запись о неудачной съёмке в журнале');
+  assert.match(record, /"error"/);
+  // Ни итогового каталога, ни промежуточного.
+  assert.equal(await stat(join(runDir, 'stops', 'stub-q2')).catch(() => undefined), undefined);
+  assert.equal(await stat(join(runDir, 'stops', 'stub-q2.tmp')).catch(() => undefined), undefined);
+  assert.deepEqual(await readdir(join(runDir, 'stops')).catch((): string[] => []), []);
+});
+
+test('остановка: сигнал завершает группу сеанса, process-exit с признаком stopped', async () => {
+  const box = await sandbox('project-stop');
+  await startedOrder(box, 'wo-1', 'project-stop');
+  const runDir = runDirPath(box.workOrdersDir, 'wo-1', 1);
+
+  const supervisePromise = supervise('wo-1', {
+    workOrdersDir: box.workOrdersDir,
+    forgeRoot: box.forgeRoot,
+    env: env(box, { STUB_SESSION_NO_EXIT: '1' }),
+    providerTmpDir: box.providerDir,
+    heartbeatIntervalMs: 10_000,
+    stopCheckIntervalMs: 40,
+    stopGraceMs: 300,
+  });
+
+  const pid = await sessionGroupPid(runDir);
+  await writeFile(join(runDir, 'stop.requested'), '');
+  await supervisePromise;
+
+  const journal = await readFile(join(runDir, 'stream.ndjson'), 'utf8');
+  assert.ok(journal.includes('"supervisor":"stop-requested"'), 'сигнал записан');
+  const exitRecord = journal
+    .split('\n')
+    .find((line) => line.includes('"supervisor":"process-exit"'));
+  assert.ok(exitRecord !== undefined);
+  assert.equal((JSON.parse(exitRecord) as { stopped?: boolean }).stopped, true, 'выход с признаком остановки');
+
+  // Сеанс и его дочерний процесс не живут: группы больше нет.
+  await waitGroupGone(pid);
 });

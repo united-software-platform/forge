@@ -1,6 +1,9 @@
-// Задача 6.1: сервер MCP через транспорт в памяти SDK — схемы (неизвестный
-// аргумент отклонён), форма результата каждого инструмента, отказ — ошибкой
-// инструмента с причиной.
+// Задача 6.1 (work-order-mcp): сервер MCP через транспорт в памяти SDK —
+// схемы (неизвестный аргумент отклонён), форма результата каждого
+// инструмента, отказ — ошибкой инструмента с причиной. Задача 5.1
+// (work-order-remote-parity): инструменты get_work_order_stop_sign
+// и cancel_work_order — строгие схемы, форма результата, отказ без
+// причины не отдаётся.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,15 +11,47 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { WorkOrder } from '../../../src/data-model/work-orders/domain/work-order.ts';
+import { CancelWorkOrderUseCase } from '../../../src/data-model/work-orders/application/cancel-work-order.ts';
 import { CreateWorkOrderUseCase } from '../../../src/data-model/work-orders/application/create-work-order.ts';
 import { GetWorkOrderResultUseCase } from '../../../src/data-model/work-orders/application/get-work-order-result.ts';
+import { GetWorkOrderStopSignUseCase } from '../../../src/data-model/work-orders/application/get-work-order-stop-sign.ts';
 import { GetWorkOrderUseCase } from '../../../src/data-model/work-orders/application/get-work-order.ts';
 import { StartWorkOrderUseCase } from '../../../src/data-model/work-orders/application/start-work-order.ts';
 import { SubmitDecisionUseCase } from '../../../src/data-model/work-orders/application/submit-decision.ts';
 import { StateRefresher } from '../../../src/data-model/work-orders/application/state-refresher.ts';
 import type { KitExporter } from '../../../src/data-model/work-orders/application/contracts.ts';
 import { createWorkOrderServer } from '../../../src/data-model/work-orders/infrastructure/mcp/server.ts';
-import { FakeClock, MemoryJournal, MemoryWorkOrderFiles, SequentialIds, StubDecisionSignal, StubLauncher } from './fakes.ts';
+import {
+  FakeClock,
+  MemoryJournal,
+  MemoryWorkOrderFiles,
+  SequentialIds,
+  StubDecisionSignal,
+  StubLauncher,
+  StubStopSignFiles,
+  StubStopSignal,
+} from './fakes.ts';
+
+/** Сигнал остановки, при ожидании выхода дописывающий в журнал запись
+ *  process-exit с признаком — как супервизор после SIGKILL. */
+class ExitOnAwaitSignal extends StubStopSignal {
+  private readonly journal: MemoryJournal;
+  private readonly workOrderId: string;
+
+  constructor(journal: MemoryJournal, workOrderId: string) {
+    super();
+    this.journal = journal;
+    this.workOrderId = workOrderId;
+    this.exitedResult = true;
+  }
+
+  override async awaitExited(): Promise<boolean> {
+    this.journal.lines(this.workOrderId, 1).push({
+      event: { type: 'process-exited', code: null, signal: 'SIGKILL', stopped: true },
+    });
+    return true;
+  }
+}
 
 function kitExporterStub(): KitExporter {
   return {
@@ -34,14 +69,19 @@ function kitExporterStub(): KitExporter {
   };
 }
 
-async function makeClient(prepare?: (files: MemoryWorkOrderFiles, journal: MemoryJournal) => void) {
+async function makeClient(
+  prepare?: (files: MemoryWorkOrderFiles, journal: MemoryJournal, stopFiles: StubStopSignFiles) => void,
+  makeStopSignal: (journal: MemoryJournal) => StubStopSignal = () => new StubStopSignal(),
+) {
   const files = new MemoryWorkOrderFiles();
   const journal = new MemoryJournal();
   const clock = new FakeClock();
-  prepare?.(files, journal);
+  const stopFiles = new StubStopSignFiles();
+  prepare?.(files, journal, stopFiles);
   const refresher = new StateRefresher({ store: files, repository: files, journal, clock });
   const launcher = new StubLauncher();
   const signal = new StubDecisionSignal();
+  const stopSignal = makeStopSignal(journal);
   const server = createWorkOrderServer({
     create: new CreateWorkOrderUseCase({ store: files, repository: files, ids: new SequentialIds() }),
     start: new StartWorkOrderUseCase({
@@ -55,6 +95,8 @@ async function makeClient(prepare?: (files: MemoryWorkOrderFiles, journal: Memor
     get: new GetWorkOrderUseCase({ refresher, signal }),
     submit: new SubmitDecisionUseCase({ repository: files, refresher, signal, takenTimeoutMs: 10 }),
     result: new GetWorkOrderResultUseCase({ refresher, kitExporter: kitExporterStub(), destRoots: [] }),
+    stopSign: new GetWorkOrderStopSignUseCase({ refresher, files: stopFiles, signal }),
+    cancel: new CancelWorkOrderUseCase({ refresher, repository: files, signal: stopSignal, exitTimeoutMs: 10 }),
   });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
@@ -216,6 +258,154 @@ test('get_work_order_result: отклонённому — исход без ко
   assert.equal(output.outcomeTitle, 'отклонено');
 });
 
+test('get_work_order_stop_sign: вопрос, отчёт, признак ожидания и файлы с содержимым', async () => {
+  const { client } = await makeClient((files, _journal, stopFiles) => {
+    const wo = WorkOrder.create('wo-1', 'Намерение', {
+      project: '.tmp/model-change',
+      package: '',
+      database: 'forge_verification',
+      index_prefix: 'forge_verification_',
+      max_attempts: 3,
+      insecure_tls: true,
+    });
+    wo.start();
+    wo.apply({ type: 'stage-reported', attempt: 1, stage: 'формирование', result: 'черновик готов' });
+    wo.apply({ type: 'question-raised', questionId: 'q-1', stopSign: 1, question: 'Черновик готов?', report: 'Отчёт стоп-знака' });
+    files.records.set('wo-1', wo.toRecord());
+    stopFiles.snapshots.set('q-1', {
+      draft: [{ path: 'buf.yaml', content: 'version: v2\n', sha256: 'ab'.repeat(32), size: 12 }],
+      applyData: [],
+    });
+  });
+  const output = parsed(await callToolOf(client, { name: 'get_work_order_stop_sign', arguments: { work_order_id: 'wo-1' } }));
+  assert.equal(output.questionId, 'q-1');
+  assert.equal(output.stopSign, 1);
+  assert.equal(output.attempt, 1);
+  assert.equal(output.question, 'Черновик готов?');
+  assert.equal(output.report, 'Отчёт стоп-знака');
+  assert.equal(output.sessionWaiting, false);
+  assert.equal(output.decision, null);
+  assert.deepEqual(output.draft, [{ path: 'buf.yaml', content: 'version: v2\n', sha256: 'ab'.repeat(32), size: 12 }]);
+  assert.deepEqual(output.applyData, [], 'на стоп-знаке 1 Данных наката нет');
+});
+
+test('get_work_order_stop_sign: по идентификатору вопроса после решения', async () => {
+  const { client } = await makeClient((files, _journal, stopFiles) => {
+    const wo = WorkOrder.create('wo-1', 'Намерение', {
+      project: '.tmp/model-change',
+      package: '',
+      database: 'forge_verification',
+      index_prefix: 'forge_verification_',
+      max_attempts: 3,
+      insecure_tls: true,
+    });
+    wo.start();
+    wo.apply({ type: 'question-raised', questionId: 'q-1', stopSign: 1, question: 'Вопрос', report: 'Отчёт' });
+    wo.submitDecision({ decider: 'human', action: 'continue' });
+    files.records.set('wo-1', wo.toRecord());
+    stopFiles.snapshots.set('q-1', { draft: [], applyData: [] });
+  });
+  const output = parsed(
+    await callToolOf(client, { name: 'get_work_order_stop_sign', arguments: { work_order_id: 'wo-1', question_id: 'q-1' } }),
+  );
+  assert.equal(output.questionId, 'q-1');
+  assert.equal(output.decision.decision.decider, 'human');
+  assert.match(output.decision.answer, /продолжить/);
+});
+
+test('get_work_order_stop_sign: неизвестный аргумент отвергается схемой', async () => {
+  const { client } = await makeClient();
+  const result = await callToolOf(client, {
+    name: 'get_work_order_stop_sign',
+    arguments: { work_order_id: 'wo-1', question_id: 'q-1', extra: 'x' } as Record<string, unknown>,
+  });
+  assert.match(refusalText(result), /extra/);
+});
+
+test('get_work_order_stop_sign: снимка нет — отказ с причиной', async () => {
+  const { client } = await makeClient((files) => {
+    const wo = WorkOrder.create('wo-1', 'Намерение', {
+      project: '.tmp/model-change',
+      package: '',
+      database: 'forge_verification',
+      index_prefix: 'forge_verification_',
+      max_attempts: 3,
+      insecure_tls: true,
+    });
+    wo.start();
+    wo.apply({ type: 'question-raised', questionId: 'q-1', stopSign: 1, question: 'Вопрос', report: 'Отчёт' });
+    files.records.set('wo-1', wo.toRecord());
+  });
+  const result = await callToolOf(client, { name: 'get_work_order_stop_sign', arguments: { work_order_id: 'wo-1' } });
+  assert.match(refusalText(result), /не сделан/);
+});
+
+test('cancel_work_order: остановленный Наряд — stopped с состоянием и причиной', async () => {
+  const { client } = await makeClient(
+    (files) => {
+      const wo = WorkOrder.create('wo-1', 'Намерение', {
+        project: '.tmp/model-change',
+        package: '',
+        database: 'forge_verification',
+        index_prefix: 'forge_verification_',
+        max_attempts: 3,
+        insecure_tls: true,
+      });
+      wo.start();
+      files.records.set('wo-1', wo.toRecord());
+    },
+    (journal) => new ExitOnAwaitSignal(journal, 'wo-1'),
+  );
+  const output = parsed(await callToolOf(client, { name: 'cancel_work_order', arguments: { work_order_id: 'wo-1' } }));
+  assert.equal(output.status, 'stopped');
+  assert.equal(output.state, 'interrupted');
+  assert.equal(output.stateTitle, 'прерван');
+  assert.equal(output.reason, 'остановлен вызвавшим');
+});
+
+test('cancel_work_order: сеанс не вышел за предел — stopping с состоянием', async () => {
+  const { client } = await makeClient((files) => {
+    const wo = WorkOrder.create('wo-1', 'Намерение', {
+      project: '.tmp/model-change',
+      package: '',
+      database: 'forge_verification',
+      index_prefix: 'forge_verification_',
+      max_attempts: 3,
+      insecure_tls: true,
+    });
+    wo.start();
+    files.records.set('wo-1', wo.toRecord());
+  });
+  const output = parsed(await callToolOf(client, { name: 'cancel_work_order', arguments: { work_order_id: 'wo-1' } }));
+  assert.equal(output.status, 'stopping');
+  assert.equal(output.state, 'running');
+  assert.equal(output.stateTitle, 'выполняется');
+});
+
+test('cancel_work_order: не идущий Наряд — отказ с причиной из Домена', async () => {
+  const { client } = await makeClient((files) => {
+    files.records.set('wo-1', WorkOrder.create('wo-1', 'Намерение', {
+      project: '.tmp/model-change',
+      package: '',
+      database: 'forge_verification',
+      index_prefix: 'forge_verification_',
+      max_attempts: 3,
+      insecure_tls: true,
+    }).toRecord());
+  });
+  const result = await callToolOf(client, { name: 'cancel_work_order', arguments: { work_order_id: 'wo-1' } });
+  assert.match(refusalText(result), /«создан»/);
+});
+
+test('cancel_work_order: неизвестный аргумент отвергается схемой', async () => {
+  const { client } = await makeClient();
+  const result = await callToolOf(client, {
+    name: 'cancel_work_order',
+    arguments: { work_order_id: 'wo-1', force: true } as Record<string, unknown>,
+  });
+  assert.match(refusalText(result), /force/);
+});
+
 test('отказ без причины не отдаётся: у каждого отказа есть текст', async () => {
   const { client } = await makeClient();
   for (const call of [
@@ -223,6 +413,8 @@ test('отказ без причины не отдаётся: у каждого 
     { name: 'get_work_order', arguments: { work_order_id: 'wo-nope' } },
     { name: 'submit_decision', arguments: { work_order_id: 'wo-nope', decider: 'human', action: 'continue' } },
     { name: 'get_work_order_result', arguments: { work_order_id: 'wo-nope' } },
+    { name: 'get_work_order_stop_sign', arguments: { work_order_id: 'wo-nope' } },
+    { name: 'cancel_work_order', arguments: { work_order_id: 'wo-nope' } },
   ]) {
     const result = await callToolOf(client, call);
     const text = refusalText(result);

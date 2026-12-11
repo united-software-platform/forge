@@ -1,13 +1,20 @@
-// Задача 6.3: сквозной тест без квоты — подставной Agent CLI печатает
-// сценарий журнала, в подставном проекте подготовлены Данные наката.
-// Через транспорт в памяти SDK: создать → запустить (идентификаторы
-// вернулись) → прочитать состояние (ждёт решения, стоп-знак 1, отчёт) →
-// второй запуск отклонён с именем Наряда → передать решение → состояние
-// «выполняется» → завершение → исход → результат с записью в каталог
-// и сверкой сумм. Отдельно: «прекратить» — «не доведено» и результата
-// без комплекта нет, сеанс вышел без итога — «прерван» и повторный запуск
-// разрешён, принятый Наряд повторно не запускается, новый экземпляр сервера
-// над тем же каталогом возвращает то же состояние.
+// Задача 6.3 (work-order-mcp): сквозной тест без квоты — подставной Agent
+// CLI печатает сценарий журнала, в подставном проекте подготовлены
+// Данные наката. Через транспорт в памяти SDK: создать → запустить
+// (идентификаторы вернулись) → прочитать состояние (ждёт решения,
+// стоп-знак 1, отчёт) → второй запуск отклонён с именем Наряда → передать
+// решение → состояние «выполняется» → завершение → исход → результат
+// с записью в каталог и сверкой сумм. Отдельно: «прекратить» — «не
+// доведено» и результата без комплекта нет, сеанс вышел без итога —
+// «прерван» и повторный запуск разрешён, принятый Наряд повторно не
+// запускается, новый экземпляр сервера над тем же каталогом возвращает
+// то же состояние. Задача 5.2 (work-order-remote-parity): в проекте
+// подготовлены buf.yaml и proto/; стоп-знак читается дословно — файлы
+// черновика равны файлам проекта, Данных наката на стоп-знаке 1 нет;
+// новый экземпляр сервера над тем же каталогом возвращает те же
+// контрольные суммы; остановка на стоп-знаке переводит Наряд в «прерван»
+// с причиной «остановлен вызвавшим», решение на закрытый вопрос отклонено,
+// повторный запуск разрешён.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -88,6 +95,9 @@ async function sandbox(): Promise<Sandbox> {
   const projectDir = join(baseDir, 'project');
   await mkdir(join(projectDir, 'apply-data/changelogs'), { recursive: true });
   await mkdir(join(projectDir, 'apply-data/opensearch'), { recursive: true });
+  await mkdir(join(projectDir, 'proto/forge/model'), { recursive: true });
+  await writeFile(join(projectDir, 'buf.yaml'), 'version: v2\n');
+  await writeFile(join(projectDir, 'proto/forge/model/model.proto'), 'syntax = "proto3";\n');
   await writeFile(join(projectDir, 'apply-data/changelogs/root-changelog.xml'), 'root-changelog-e2e\n');
   await writeFile(join(projectDir, 'apply-data/opensearch/order.json'), '{"e2e": true}\n');
   return { baseDir, destRoot, projectRelative: relative(forgeRoot, projectDir) };
@@ -112,6 +122,24 @@ test('сквозной сценарий: создать → запустить �
   assert.ok(awaiting.pendingQuestion.report.length > 0, 'отчёт стоп-знака в состоянии');
   assert.equal(awaiting.pendingQuestion.sessionWaiting, false, 'маркера ожидания нет');
   const questionId = awaiting.pendingQuestion.id;
+
+  // Стоп-знак читается дословно: файлы черновика равны файлам проекта,
+  // Данных наката на стоп-знаке 1 нет.
+  const stopSign = await call(client, 'get_work_order_stop_sign', { work_order_id: id });
+  assert.equal(stopSign.questionId, questionId);
+  assert.equal(stopSign.stopSign, 1);
+  assert.equal(stopSign.sessionWaiting, false);
+  assert.equal(stopSign.decision, null, 'решения ещё нет');
+  const bufFile = stopSign.draft.find((file: { path: string }) => file.path === 'buf.yaml');
+  assert.equal(bufFile.content, 'version: v2\n');
+  assert.equal(
+    bufFile.sha256,
+    createHash('sha256').update('version: v2\n', 'utf8').digest('hex'),
+    'контрольная сумма равна файлу проекта',
+  );
+  const protoFile = stopSign.draft.find((file: { path: string }) => file.path === 'proto/forge/model/model.proto');
+  assert.equal(protoFile.content, 'syntax = "proto3";\n');
+  assert.equal(stopSign.applyData.length, 0, 'на стоп-знаке 1 Данных наката нет');
 
   // Второй запуск отклонён с именем выполняющегося Наряда.
   const second = await call(client, 'create_work_order', { intent: 'Другое Намерение', project: box.projectRelative });
@@ -163,6 +191,18 @@ test('сквозной сценарий: создать → запустить �
   const same = await call(freshClient, 'get_work_order', { work_order_id: id });
   assert.equal(same.state, 'finished');
   assert.equal(same.outcome, 'accepted');
+
+  // И те же контрольные суммы стоп-знака — снимок переживает перезапуск
+  // сервера и решение.
+  const freshStopSign = await call(freshClient, 'get_work_order_stop_sign', {
+    work_order_id: id,
+    question_id: questionId,
+  });
+  assert.deepEqual(
+    freshStopSign.draft.map((file: { path: string; sha256: string }) => [file.path, file.sha256]),
+    stopSign.draft.map((file: { path: string; sha256: string }) => [file.path, file.sha256]),
+  );
+  assert.equal(freshStopSign.decision.decision.action, 'continue');
 });
 
 test('«прекратить» — «не доведено», результата без комплекта нет', async () => {
@@ -201,4 +241,42 @@ test('сеанс вышел без итога — «прерван», повто
   const restart = await call(client, 'start_work_order', { work_order_id: created.id });
   assert.equal(restart.status, 'started');
   assert.equal(restart.runNumber ?? undefined, undefined); // номер внутри записи, не в ответе
+});
+
+test('остановка на стоп-знаке — «остановлен вызвавшим», решение отклонено, повторный запуск разрешён', async () => {
+  const box = await sandbox();
+  const { client } = await newClient(box.baseDir, box.destRoot, 'wait-signal');
+  const created = await call(client, 'create_work_order', { intent: 'Намерение', project: box.projectRelative });
+  await call(client, 'start_work_order', { work_order_id: created.id });
+
+  await pollUntil(async () => (await call(client, 'get_work_order', { work_order_id: created.id })).stateTitle === 'ждёт решения', 30_000, 'ждёт решения');
+
+  const stopped = await call(client, 'cancel_work_order', { work_order_id: created.id });
+  assert.equal(stopped.status, 'stopped');
+  assert.equal(stopped.state, 'interrupted');
+  assert.equal(stopped.stateTitle, 'прерван');
+  assert.equal(stopped.reason, 'остановлен вызвавшим');
+
+  // Решение на закрытый остановкой вопрос отклонено — вопрос закрыт.
+  const refused = await call(client, 'submit_decision', {
+    work_order_id: created.id,
+    decider: 'human',
+    action: 'continue',
+  });
+  assert.equal(refused.isError, true);
+  assert.match(refused.reason, /не ждёт решения/);
+
+  // Файлы стоп-знака остаются читаемыми — без решения.
+  const stopSign = await call(client, 'get_work_order_stop_sign', { work_order_id: created.id });
+  assert.equal(stopSign.decision, null);
+  assert.ok(stopSign.draft.some((file: { path: string }) => file.path === 'buf.yaml'), 'черновик в снимке');
+
+  // Повторный запуск разрешён; второй запуск тоже останавливаем —
+  // подставной сеанс сам не выходит.
+  const restart = await call(client, 'start_work_order', { work_order_id: created.id });
+  assert.equal(restart.status, 'started');
+  await pollUntil(async () => (await call(client, 'get_work_order', { work_order_id: created.id })).stateTitle === 'ждёт решения', 30_000, 'стоп-знак второго запуска');
+  const stoppedAgain = await call(client, 'cancel_work_order', { work_order_id: created.id });
+  assert.equal(stoppedAgain.status, 'stopped');
+  assert.equal(stoppedAgain.reason, 'остановлен вызвавшим');
 });

@@ -2,8 +2,11 @@
 // модели. Состояния — «создан», «выполняется», «ждёт решения», «завершён»,
 // «прерван»; исход завершения — принято, отклонено, не доведено. Метод
 // apply сворачивает события домена — их переводит переводчик вывода сеанса
-// (D4); команды start, submitDecision и markInterrupted проверяют инварианты
-// здесь, в Домене. Домен ничего не знает о файлах, сеансах и MCP.
+// (D4); команды start, submitDecision, requestStop и markInterrupted
+// проверяют инварианты здесь, в Домене. Ход запуска (D18) — журнал
+// сообщений, работающие узлы, находки и перечень стоп-знаков; остановка
+// вызвавшим (D19) — признак в записи, причину прерывания даёт событие
+// выхода с признаком. Домен ничего не знает о файлах, сеансах и MCP.
 
 import { decisionAnswer, decisionProblem } from './decision-answer.ts';
 
@@ -59,6 +62,32 @@ export interface PassedStage {
   readonly result: string;
 }
 
+/** Предел журнала сообщений и перечня находок в записи: 200 последних,
+ *  более ранние читаются в журнале запуска (D18). */
+export const RUN_TRACK_LIMIT = 200;
+
+/** Работающий узел Рабочего процесса — LLM-агент на этапе; счётчик вызовов
+ *  инструментов и последний инструмент обновляет node-progressed (D18). */
+export interface NodeActivity {
+  readonly instance: string;
+  readonly agentName: string;
+  readonly stage: string;
+  toolCalls: number;
+  lastTool: string | null;
+}
+
+/** Строка перечня стоп-знаков запуска: идентификатор вопроса, номер, попытка
+ *  и передано ли решение; вопрос и отчёт остаются в строке — по ним
+ *  инструмент стоп-знака отвечает и после решения (D17..D18). */
+export interface StopSignEntry {
+  readonly questionId: string;
+  readonly stopSign: StopSignNumber;
+  readonly attempt: number;
+  readonly question: string;
+  readonly report: string;
+  decided: boolean;
+}
+
 /** Кто ответил на стоп-знаке. */
 export type WorkOrderDecider = 'human' | 'agent';
 
@@ -89,10 +118,14 @@ export type WorkOrderEvent =
   | { readonly type: 'stage-entered'; readonly stage: string }
   | { readonly type: 'run-logged'; readonly message: string }
   | { readonly type: 'stage-reported'; readonly attempt: number; readonly stage: string; readonly result: string }
+  | { readonly type: 'finding-reported'; readonly finding: string }
+  | { readonly type: 'node-started'; readonly instance: string; readonly agentName: string; readonly stage: string }
+  | { readonly type: 'node-progressed'; readonly instance: string; readonly toolCalls: number; readonly lastTool: string | null }
+  | { readonly type: 'node-settled'; readonly instance: string }
   | { readonly type: 'question-raised'; readonly questionId: string; readonly stopSign: StopSignNumber; readonly question: string; readonly report: string }
   | { readonly type: 'question-resolved'; readonly questionId: string; readonly answer: string }
   | { readonly type: 'run-completed'; readonly report: WorkOrderReport; readonly outcome: WorkOrderOutcome | undefined }
-  | { readonly type: 'process-exited'; readonly code: number | null; readonly signal: string | null };
+  | { readonly type: 'process-exited'; readonly code: number | null; readonly signal: string | null; readonly stopped?: boolean };
 
 /** Запись Наряда — order.json каталога наряда: агрегат целиком
  *  с редакцией для сверки одновременных записей (D2). */
@@ -117,6 +150,20 @@ export interface WorkOrderRecord {
   outcome: WorkOrderOutcome | null;
   outcomeReason: string | null;
   report: WorkOrderReport | null;
+  /** Сообщения хода процесса — 200 последних (D18); полный журнал — в файле
+   *  журнала запуска. */
+  log: string[];
+  /** Работающие узлы процесса — LLM-агенты на этапах (D18); узел уходит
+   *  из перечня по node-settled. */
+  activity: NodeActivity[];
+  /** Находки запуска — 200 последних (D18). */
+  findings: string[];
+  /** Стоп-знаки текущего запуска: идентификатор, номер, попытка, вопрос,
+   *  отчёт и отметка о решении (D18). */
+  stopSigns: StopSignEntry[];
+  /** Признак запроса остановки вызвавшим (D19): закрывает ожидающий вопрос
+   *  для решений; процесс выходит с признаком остановки. */
+  stopRequested: boolean;
   /** Смещение свёртки журнала: строки до него уже в записи (D3). */
   foldOffset: number;
   /** Отметка последней записи супервизора (epoch-мс) — для распознавания
@@ -137,6 +184,9 @@ export const OUTCOME_NOT_RECEIVED = 'итог не получен';
 
 /** Причина прерывания: заключение не распознано ни в один исход. */
 export const OUTCOME_NOT_RECOGNIZED = 'исход не распознан';
+
+/** Причина прерывания: запуск остановлен вызвавшим (D19). */
+export const OUTCOME_STOPPED_BY_CALLER = 'остановлен вызвавшим';
 
 export class WorkOrder {
   private readonly record: WorkOrderRecord;
@@ -166,19 +216,40 @@ export class WorkOrder {
       outcome: null,
       outcomeReason: null,
       report: null,
+      log: [],
+      activity: [],
+      findings: [],
+      stopSigns: [],
+      stopRequested: false,
       foldOffset: 0,
       lastSupervisorAt: null,
     });
   }
 
-  /** Восстановление из записи каталога наряда. */
+  /** Восстановление из записи каталога наряда; записи прежнего вида читаются
+   *  — недостающие поля хода запуска получают пустые значения. */
   static fromRecord(record: WorkOrderRecord): WorkOrder {
-    return new WorkOrder({ ...record, passedStages: [...record.passedStages] });
+    return new WorkOrder({
+      ...record,
+      passedStages: [...record.passedStages],
+      log: [...(record.log ?? [])],
+      activity: (record.activity ?? []).map((node) => ({ ...node })),
+      findings: [...(record.findings ?? [])],
+      stopSigns: (record.stopSigns ?? []).map((entry) => ({ ...entry })),
+      stopRequested: record.stopRequested ?? false,
+    });
   }
 
   /** Снимок записи — для сохранения и моделей чтения. */
   toRecord(): WorkOrderRecord {
-    return { ...this.record, passedStages: [...this.record.passedStages] };
+    return {
+      ...this.record,
+      passedStages: [...this.record.passedStages],
+      log: [...this.record.log],
+      activity: this.record.activity.map((node) => ({ ...node })),
+      findings: [...this.record.findings],
+      stopSigns: this.record.stopSigns.map((entry) => ({ ...entry })),
+    };
   }
 
   get id(): string {
@@ -245,6 +316,11 @@ export class WorkOrder {
     this.record.outcome = null;
     this.record.outcomeReason = null;
     this.record.report = null;
+    this.record.log = [];
+    this.record.activity = [];
+    this.record.findings = [];
+    this.record.stopSigns = [];
+    this.record.stopRequested = false;
     this.record.foldOffset = 0;
     this.record.lastSupervisorAt = null;
   }
@@ -279,10 +355,39 @@ export class WorkOrder {
         this.record.stage = event.stage;
         break;
       case 'run-logged':
+        this.record.log.push(event.message);
+        if (this.record.log.length > RUN_TRACK_LIMIT) {
+          this.record.log.splice(0, this.record.log.length - RUN_TRACK_LIMIT);
+        }
         break;
       case 'stage-reported':
         this.record.attempt = event.attempt;
         this.record.passedStages.push({ attempt: event.attempt, stage: event.stage, result: event.result });
+        break;
+      case 'finding-reported':
+        this.record.findings.push(event.finding);
+        if (this.record.findings.length > RUN_TRACK_LIMIT) {
+          this.record.findings.splice(0, this.record.findings.length - RUN_TRACK_LIMIT);
+        }
+        break;
+      case 'node-started': {
+        const rest = this.record.activity.filter((node) => node.instance !== event.instance);
+        this.record.activity = [
+          ...rest,
+          { instance: event.instance, agentName: event.agentName, stage: event.stage, toolCalls: 0, lastTool: null },
+        ];
+        break;
+      }
+      case 'node-progressed': {
+        const node = this.record.activity.find((candidate) => candidate.instance === event.instance);
+        if (node !== undefined) {
+          node.toolCalls = event.toolCalls;
+          node.lastTool = event.lastTool;
+        }
+        break;
+      }
+      case 'node-settled':
+        this.record.activity = this.record.activity.filter((node) => node.instance !== event.instance);
         break;
       case 'question-raised':
         this.record.pendingQuestion = {
@@ -291,9 +396,24 @@ export class WorkOrder {
           question: event.question,
           report: event.report,
         };
+        this.record.stopSigns = [
+          ...this.record.stopSigns,
+          {
+            questionId: event.questionId,
+            stopSign: event.stopSign,
+            attempt: this.record.attempt ?? 1,
+            question: event.question,
+            report: event.report,
+            decided: false,
+          },
+        ];
         this.record.state = 'awaiting_decision';
         break;
-      case 'question-resolved':
+      case 'question-resolved': {
+        const entry = this.record.stopSigns.find((candidate) => candidate.questionId === event.questionId);
+        if (entry !== undefined) {
+          entry.decided = true;
+        }
         if (this.record.pendingQuestion?.id === event.questionId) {
           this.record.pendingQuestion = null;
         }
@@ -301,6 +421,7 @@ export class WorkOrder {
           this.record.state = 'running';
         }
         break;
+      }
       case 'run-completed':
         this.record.report = event.report;
         if (event.outcome === undefined) {
@@ -315,7 +436,7 @@ export class WorkOrder {
       case 'process-exited':
         if (this.record.state === 'running' || this.record.state === 'awaiting_decision') {
           this.record.state = 'interrupted';
-          this.record.outcomeReason = OUTCOME_NOT_RECEIVED;
+          this.record.outcomeReason = event.stopped === true ? OUTCOME_STOPPED_BY_CALLER : OUTCOME_NOT_RECEIVED;
         }
         break;
     }
@@ -324,6 +445,9 @@ export class WorkOrder {
   /** Передаёт решение на ожидающий вопрос стоп-знака: инварианты — в Домене.
    *  Возвращает текст ответа, уходящий процессу дословно. */
   submitDecision(decision: WorkOrderDecision): string {
+    if (this.record.stopRequested) {
+      throw new WorkOrderError('Наряд остановлен вызвавшим — решение не принимается');
+    }
     const question = this.record.pendingQuestion;
     if (this.record.state !== 'awaiting_decision' || question === null) {
       throw new WorkOrderError('Наряд не ждёт решения — передавать решение не на что');
@@ -342,9 +466,27 @@ export class WorkOrder {
       decision,
       answer,
     };
+    const entry = this.record.stopSigns.find((candidate) => candidate.questionId === question.id);
+    if (entry !== undefined) {
+      entry.decided = true;
+    }
     this.record.pendingQuestion = null;
     this.record.state = 'running';
     return answer;
+  }
+
+  /** Запрос остановки вызвавшим (D19): только выполняющийся или ожидающий
+   *  Наряд; закрывает ожидающий вопрос для решений и ставит признак —
+   *  событие выхода с признаком остановки переведёт Наряд в «прерван». */
+  requestStop(): void {
+    const state = this.record.state;
+    if (state !== 'running' && state !== 'awaiting_decision') {
+      throw new WorkOrderError(
+        `остановить можно выполняющийся или ожидающий Наряд; Наряд «${WORK_ORDER_STATE_TITLES[state]}»`,
+      );
+    }
+    this.record.stopRequested = true;
+    this.record.pendingQuestion = null;
   }
 
   /** Переводит идущий запуск в «прерван» с причиной. */

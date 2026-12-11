@@ -4,6 +4,7 @@
 // экспортёр комплекта Данных наката, часы и идентификаторы. Знание формата
 // вывода сеанса и раскладки файлов — только в реализациях портов.
 
+import type { StopSignFile } from '../domain/work-order-repository.ts';
 import type { WorkOrderEvent, WorkOrderRecord } from '../domain/work-order.ts';
 
 /** Порт хранилища Наряда — чтение каталога нарядов (CQRS-003..004):
@@ -54,6 +55,29 @@ export interface DecisionSignal {
   awaitTaken(workOrderId: string, runNumber: number, questionId: string, limitMs: number): Promise<boolean>;
   /** Ждёт ли сеанс ответ на вопрос — по маркеру ожидания (D6). */
   sessionWaiting(workOrderId: string, runNumber: number, questionId: string): Promise<boolean>;
+}
+
+/** Порт читателя файлов стоп-знака (D16..D17): снимок каталога запуска
+ *  отдаёт файлы с содержимым, контрольными суммами и путями относительно
+ *  каталога проекта. Снимка нет или он не сделан — отказ с причиной. */
+export interface StopSignFilesReader {
+  read(input: {
+    readonly workOrderId: string;
+    readonly runNumber: number;
+    readonly questionId: string;
+  }): Promise<
+    | { readonly status: 'files'; readonly draft: readonly StopSignFile[]; readonly applyData: readonly StopSignFile[] }
+    | { readonly status: 'refused'; readonly reason: string }
+  >;
+}
+
+/** Порт сигнала остановки (D19): подать сигнал запуску и ждать выхода
+ *  сеанса — по записи process-exit в журнале запуска. */
+export interface StopSignal {
+  /** Записывает сигнал остановки — супервизор завершает сеанс. */
+  request(workOrderId: string, runNumber: number): Promise<void>;
+  /** Ждёт до limitMs выхода сеанса; false — время вышло. */
+  awaitExited(workOrderId: string, runNumber: number, limitMs: number): Promise<boolean>;
 }
 
 /** Комплект Данных наката в ответе инструмента результата. */

@@ -1,5 +1,9 @@
 // Переводчик вывода сеанса ZCode — антикоррупционный слой (D4): единственный
 // модуль, знающий формат строк stream-json сеанса и записей супервизора.
+// Строки делятся на три класса (D18): переводятся в события домена;
+// известны и пропускаются — события этих типов на состояние Наряда
+// не влияют и нераспознанными не считаются; нераспознаны — неизвестный тип
+// и знакомый тип в непривычной форме — считаются и показываются в состоянии.
 // Строка журнала переводится в событие домена, отметку записи супервизора
 // или «нераспознано»; чтение не падает. Учтены только строки запуска Наряда:
 // событие хода — по идентификатору запуска, уведомления — головного сеанса.
@@ -56,6 +60,28 @@ interface SupervisorLine {
   readonly sessionId?: string;
   readonly code?: number | null;
   readonly signal?: string | null;
+  readonly stopped?: boolean;
+}
+
+/** Известные-пропускаемые типы событий хода (D18): служебные события сеанса —
+ *  на состояние Наряда не влияют, нераспознанными не считаются. */
+const KNOWN_SKIPPED_EVENT_TYPES: ReadonlySet<string> = new Set([
+  'run-started',
+  'run-settled',
+  'actor-created',
+  'node-queued',
+  'node-executing',
+  'artifact-published',
+  'usage-updated',
+]);
+
+/** Идентификатор узла из поля instance — «siteId:ordinal»: сводит
+ *  node-dispatched, node-progress и node-settled одного узла (D18). */
+function instanceKey(raw: unknown): string | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined;
+  const { siteId, ordinal } = raw as { siteId?: unknown; ordinal?: unknown };
+  if (typeof siteId !== 'string' || typeof ordinal !== 'number') return undefined;
+  return `${siteId}:${ordinal}`;
 }
 
 function unrecognized(): TranslatedLine {
@@ -103,7 +129,8 @@ export function translateJournalLine(line: string, context: TranslationContext):
     return unrecognized();
   }
 
-  // Записи супервизора: heartbeat, старт и выход процесса, снимок.
+  // Записи супервизора: heartbeat, старт и выход процесса, снимки стоп-знака,
+  // сигнал остановки.
   const supervisor = parsed as SupervisorLine;
   if (typeof supervisor.supervisor === 'string') {
     const ts = typeof supervisor.ts === 'number' ? supervisor.ts : undefined;
@@ -113,11 +140,18 @@ export function translateJournalLine(line: string, context: TranslationContext):
           type: 'process-exited',
           code: typeof supervisor.code === 'number' ? supervisor.code : null,
           signal: typeof supervisor.signal === 'string' ? supervisor.signal : null,
+          stopped: supervisor.stopped === true ? true : undefined,
         },
         supervisorAt: ts,
       };
     }
-    if (supervisor.supervisor === 'heartbeat' || supervisor.supervisor === 'process-started' || supervisor.supervisor === 'snapshot') {
+    if (
+      supervisor.supervisor === 'heartbeat' ||
+      supervisor.supervisor === 'process-started' ||
+      supervisor.supervisor === 'snapshot' ||
+      supervisor.supervisor === 'stop-snapshot' ||
+      supervisor.supervisor === 'stop-requested'
+    ) {
       return ts === undefined ? unrecognized() : { supervisorAt: ts };
     }
     return unrecognized();
@@ -132,6 +166,9 @@ export function translateJournalLine(line: string, context: TranslationContext):
     }
     const inner = payload?.payload;
     const field = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined);
+    if (payload?.eventType !== undefined && KNOWN_SKIPPED_EVENT_TYPES.has(payload.eventType)) {
+      return {}; // известный тип — не влияет на состояние, не считается (D18)
+    }
     switch (payload?.eventType) {
       case 'run-launched': {
         const names = (inner as { phaseNames?: unknown } | undefined)?.phaseNames;
@@ -152,16 +189,45 @@ export function translateJournalLine(line: string, context: TranslationContext):
         return message === undefined ? unrecognized() : { event: { type: 'run-logged', message } };
       }
       case 'report': {
-        const artifactId = field((inner as { artifactId?: unknown } | undefined)?.artifactId);
-        const item = (inner as { item?: { attempt?: unknown; stage?: unknown; result?: unknown } } | undefined)?.item;
-        if (artifactId !== 'attempts' || item === undefined) {
+        // Строка таблицы «Ход запуска» или карточка находки Сверки 3 —
+        // классифицируется по форме item, artifactId не решает (D18).
+        const item = (inner as { item?: unknown } | undefined)?.item;
+        if (typeof item !== 'object' || item === null) return unrecognized();
+        const row = item as Record<string, unknown>;
+        if (typeof row.attempt === 'number' && typeof row.stage === 'string' && typeof row.result === 'string') {
+          return { event: { type: 'stage-reported', attempt: row.attempt, stage: row.stage, result: row.result } };
+        }
+        const where = field(row.where);
+        const what = field(row.what);
+        if (where !== undefined && what !== undefined) {
+          return { event: { type: 'finding-reported', finding: `${where}: ${what}` } };
+        }
+        return unrecognized();
+      }
+      case 'node-dispatched': {
+        const detail = inner as { instance?: unknown; actorName?: unknown; phaseName?: unknown } | undefined;
+        if (detail?.actorName === undefined) {
+          return {}; // узел без LLM-агента — команда процесса (D18)
+        }
+        const instance = instanceKey(detail.instance);
+        const agentName = field(detail.actorName);
+        const stage = field(detail.phaseName);
+        if (instance === undefined || agentName === undefined || stage === undefined) {
           return unrecognized();
         }
-        const { attempt, stage, result } = item;
-        if (typeof attempt !== 'number' || typeof stage !== 'string' || typeof result !== 'string') {
-          return unrecognized();
-        }
-        return { event: { type: 'stage-reported', attempt, stage, result } };
+        return { event: { type: 'node-started', instance, agentName, stage } };
+      }
+      case 'node-progress': {
+        const detail = inner as { instance?: unknown; toolCalls?: unknown; lastTool?: { name?: unknown } } | undefined;
+        const instance = instanceKey(detail?.instance);
+        if (instance === undefined || typeof detail?.toolCalls !== 'number') return unrecognized();
+        return {
+          event: { type: 'node-progressed', instance, toolCalls: detail.toolCalls, lastTool: field(detail.lastTool?.name) ?? null },
+        };
+      }
+      case 'node-settled': {
+        const instance = instanceKey((inner as { instance?: unknown } | undefined)?.instance);
+        return instance === undefined ? unrecognized() : { event: { type: 'node-settled', instance } };
       }
       case 'escalation-raised': {
         const detail = inner as { qid?: unknown; actorName?: unknown; question?: unknown; context?: unknown } | undefined;

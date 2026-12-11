@@ -1,12 +1,19 @@
-// Задача 3.1: агрегат Наряда — по тесту на каждый переход и инвариант:
-// решение только на ожидающем вопросе, «доработать» только с причиной,
-// новая редакция Намерения только на стоп-знаке 1, на стоп-знаке 3 только
-// человек, повторный запуск только из «создан», «прерван» и «не доведено».
+// Задача 3.1 (work-order-mcp): агрегат Наряда — по тесту на каждый переход
+// и инвариант: решение только на ожидающем вопросе, «доработать» только
+// с причиной, новая редакция Намерения только на стоп-знаке 1, на стоп-знаке
+// 3 только человек, повторный запуск только из «создан», «прерван»
+// и «не доведено». Задачи 1.1–1.2 (work-order-remote-parity): ход запуска —
+// журнал сообщений, работающие узлы, находки и перечень стоп-знаков;
+// остановка вызвавшим — признак, закрытый вопрос и причина прерывания.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { WorkOrder, WorkOrderError } from '../../../src/data-model/work-orders/domain/work-order.ts';
-import type { WorkOrderLaunchArguments, WorkOrderOutcome } from '../../../src/data-model/work-orders/domain/work-order.ts';
+import type {
+  WorkOrderLaunchArguments,
+  WorkOrderOutcome,
+  WorkOrderRecord,
+} from '../../../src/data-model/work-orders/domain/work-order.ts';
 
 function launchArguments(): WorkOrderLaunchArguments {
   return {
@@ -194,4 +201,142 @@ test('события: этапы и попытки складываются в �
   ]);
   assert.deepEqual(record.stageNames, ['формирование', 'накат', 'сверка']);
   assert.equal(record.harnessRunId, 'run-9');
+});
+
+test('ход: сообщение складывается в журнал состояния', () => {
+  const wo = runningOrder();
+  wo.apply({ type: 'run-logged', message: 'Попытка 1: формирование черновика' });
+  wo.apply({ type: 'run-logged', message: 'Черновик собран' });
+  assert.deepEqual(wo.toRecord().log, ['Попытка 1: формирование черновика', 'Черновик собран']);
+});
+
+test('ход: 201-е сообщение вытесняет первое — хранятся 200 последних', () => {
+  const wo = runningOrder();
+  for (let i = 1; i <= 201; i += 1) {
+    wo.apply({ type: 'run-logged', message: `сообщение ${i}` });
+  }
+  const log = wo.toRecord().log;
+  assert.equal(log.length, 200);
+  assert.equal(log[0], 'сообщение 2');
+  assert.equal(log[199], 'сообщение 201');
+});
+
+test('ход: узел появляется в перечне, обновляется и уходит по node-settled', () => {
+  const wo = runningOrder();
+  wo.apply({ type: 'node-started', instance: 'n-1', agentName: 'Аналитик', stage: 'формирование' });
+  // узел остаётся в перечне до node-settled — прогресс его обновляет.
+  wo.apply({ type: 'node-progressed', instance: 'n-1', toolCalls: 5, lastTool: 'Read' });
+  assert.deepEqual(wo.toRecord().activity, [
+    { instance: 'n-1', agentName: 'Аналитик', stage: 'формирование', toolCalls: 5, lastTool: 'Read' },
+  ]);
+  // прогресс чужого узла не падает и ничего не добавляет.
+  wo.apply({ type: 'node-progressed', instance: 'n-x', toolCalls: 1, lastTool: null });
+  assert.equal(wo.toRecord().activity.length, 1);
+  wo.apply({ type: 'node-settled', instance: 'n-1' });
+  assert.deepEqual(wo.toRecord().activity, []);
+});
+
+test('ход: находка складывается в перечень', () => {
+  const wo = runningOrder();
+  wo.apply({ type: 'finding-reported', finding: 'PostgreSQL: расхождение — колонки status нет' });
+  assert.deepEqual(wo.toRecord().findings, ['PostgreSQL: расхождение — колонки status нет']);
+});
+
+test('ход: стоп-знак попадает в перечень, решение отмечается командой и событием', () => {
+  const wo = runningOrder();
+  wo.apply({ type: 'question-raised', questionId: 'q-1', stopSign: 1, question: 'Черновик готов?', report: 'отчёт стоп-знака' });
+  assert.deepEqual(wo.toRecord().stopSigns, [
+    { questionId: 'q-1', stopSign: 1, attempt: 1, question: 'Черновик готов?', report: 'отчёт стоп-знака', decided: false },
+  ]);
+  wo.submitDecision({ decider: 'human', action: 'continue' });
+  assert.equal(wo.toRecord().stopSigns[0]?.decided, true);
+
+  wo.apply({ type: 'question-raised', questionId: 'q-2', stopSign: 2, question: 'Накат готов?', report: 'отчёт' });
+  wo.apply({ type: 'question-resolved', questionId: 'q-2', answer: 'отвечает агент: продолжить' });
+  assert.equal(wo.toRecord().stopSigns[1]?.decided, true);
+});
+
+test('запись прежнего вида читается — новые поля получают пустые значения', () => {
+  const legacy = {
+    id: 'wo-2',
+    revision: 0,
+    intent: 'Модель заказов',
+    arguments: launchArguments(),
+    state: 'running',
+    runNumber: 1,
+    sessionId: null,
+    harnessSessionId: null,
+    harnessRunId: null,
+    stageNames: [],
+    stage: null,
+    attempt: null,
+    passedStages: [],
+    pendingQuestion: null,
+    lastDecision: null,
+    outcome: null,
+    outcomeReason: null,
+    report: null,
+    foldOffset: 0,
+    lastSupervisorAt: null,
+  } as unknown as WorkOrderRecord;
+  const wo = WorkOrder.fromRecord(legacy);
+  const record = wo.toRecord();
+  assert.deepEqual(record.log, []);
+  assert.deepEqual(record.activity, []);
+  assert.deepEqual(record.findings, []);
+  assert.deepEqual(record.stopSigns, []);
+  assert.equal(record.stopRequested, false);
+  wo.apply({ type: 'run-logged', message: 'ход поверх старой записи' });
+  assert.deepEqual(wo.toRecord().log, ['ход поверх старой записи']);
+});
+
+test('повторный запуск чистит поля хода запуска', () => {
+  const wo = runningOrder();
+  wo.apply({ type: 'run-logged', message: 'сообщение хода' });
+  wo.apply({ type: 'node-started', instance: 'n-1', agentName: 'Аналитик', stage: 'формирование' });
+  wo.apply({ type: 'finding-reported', finding: 'находка' });
+  wo.apply({ type: 'question-raised', questionId: 'q-1', stopSign: 1, question: 'вопрос', report: 'отчёт' });
+  wo.apply({ type: 'process-exited', code: 1, signal: null });
+  wo.start();
+  const record = wo.toRecord();
+  assert.deepEqual(record.log, []);
+  assert.deepEqual(record.activity, []);
+  assert.deepEqual(record.findings, []);
+  assert.deepEqual(record.stopSigns, []);
+  assert.equal(record.stopRequested, false);
+});
+
+test('остановка: запрос принимается для выполняющегося и ожидающего Наряда, остальным отказ', () => {
+  const wo = runningOrder();
+  wo.requestStop();
+  assert.equal(wo.toRecord().stopRequested, true);
+
+  const awaiting = awaitingOrder(1);
+  awaiting.requestStop();
+  assert.equal(awaiting.toRecord().stopRequested, true);
+
+  assert.throws(() => order().requestStop(), /остановить/);
+  assert.throws(() => finishedOrder('accepted').requestStop(), /остановить/);
+  const interrupted = runningOrder();
+  interrupted.apply({ type: 'process-exited', code: 1, signal: null });
+  assert.throws(() => interrupted.requestStop(), /остановить/);
+});
+
+test('остановка: запрос закрывает ожидающий вопрос — решение не принято', () => {
+  const wo = awaitingOrder(1);
+  wo.requestStop();
+  assert.equal(wo.pendingQuestion, null);
+  assert.throws(() => wo.submitDecision({ decider: 'human', action: 'continue' }), /остановлен вызвавшим/);
+});
+
+test('остановка: выход с признаком даёт «прерван» с причиной, повторный запуск допустим', () => {
+  const wo = runningOrder();
+  wo.requestStop();
+  wo.apply({ type: 'process-exited', code: null, signal: 'SIGKILL', stopped: true });
+  assert.equal(wo.state, 'interrupted');
+  assert.equal(wo.toRecord().outcomeReason, 'остановлен вызвавшим');
+  wo.start();
+  assert.equal(wo.state, 'running');
+  assert.equal(wo.toRecord().stopRequested, false);
+  assert.equal(wo.toRecord().outcomeReason, null);
 });
