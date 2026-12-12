@@ -47,13 +47,13 @@ export default [
         // Служебный каталог внутри корня: src/data-model/shared, включая его index.ts.
         { type: 'shared-code', pattern: 'src/data-model/shared' },
         // Файл команды операции: src/data-model/<операция>/cli.ts.
-        { type: 'cli', pattern: 'src/data-model/{data-modeling,verification,apply,work-orders}/cli.ts', capture: ['operation'], mode: 'file' },
+        { type: 'cli', pattern: 'src/data-model/{data-modeling,verification,apply,tools}/cli.ts', capture: ['operation'], mode: 'file' },
         // Публичный вход операции: src/data-model/<операция>/index.ts.
-        { type: 'entry', pattern: 'src/data-model/{data-modeling,verification,apply,work-orders}/index.ts', capture: ['operation'], mode: 'file' },
+        { type: 'entry', pattern: 'src/data-model/{data-modeling,verification,apply,tools}/index.ts', capture: ['operation'], mode: 'file' },
         // Слои операции: src/data-model/<операция>/{domain,application,infrastructure}.
-        { type: 'domain', pattern: 'src/data-model/{data-modeling,verification,apply,work-orders}/domain', capture: ['operation'] },
-        { type: 'application', pattern: 'src/data-model/{data-modeling,verification,apply,work-orders}/application', capture: ['operation'] },
-        { type: 'infrastructure', pattern: 'src/data-model/{data-modeling,verification,apply,work-orders}/infrastructure', capture: ['operation'] },
+        { type: 'domain', pattern: 'src/data-model/{data-modeling,verification,apply,tools}/domain', capture: ['operation'] },
+        { type: 'application', pattern: 'src/data-model/{data-modeling,verification,apply,tools}/application', capture: ['operation'] },
+        { type: 'infrastructure', pattern: 'src/data-model/{data-modeling,verification,apply,tools}/infrastructure', capture: ['operation'] },
         // Публичный вход корня: src/data-model/index.ts.
         { type: 'root-entry', pattern: 'src/data-model/index.ts', mode: 'file' },
         // Слои корня: src/data-model/{domain,application,infrastructure}.
@@ -161,7 +161,7 @@ export default [
                 to: {
                   element: {
                     type: 'entry',
-                    captured: { operation: ['data-modeling', 'verification', 'work-orders'] },
+                    captured: { operation: ['data-modeling', 'verification', 'tools'] },
                   },
                 },
               },
@@ -180,12 +180,12 @@ export default [
                 to: {
                   element: {
                     type: 'entry',
-                    captured: { operation: ['data-modeling', 'work-orders'] },
+                    captured: { operation: ['data-modeling', 'tools'] },
                   },
                 },
               },
               message:
-                'Карта направлений: Сверка (verification) не зависит от Моделирования данных и Наряда, найден импорт "{{to.element.captured.operation}}"',
+                'Карта направлений: Сверка (verification) не зависит от Моделирования данных и Инструмента, найден импорт "{{to.element.captured.operation}}"',
             },
             // Карта направлений: Моделирование данных зависит от Сверки и Модели данных.
             {
@@ -199,31 +199,51 @@ export default [
                 to: {
                   element: {
                     type: 'entry',
-                    captured: { operation: ['apply', 'work-orders'] },
+                    captured: { operation: ['apply', 'tools'] },
                   },
                 },
               },
               message:
-                'Карта направлений: Моделирование данных (data-modeling) не зависит от Наката и Наряда, найден импорт "{{to.element.captured.operation}}"',
+                'Карта направлений: Моделирование данных (data-modeling) не зависит от Наката и Инструмента, найден импорт "{{to.element.captured.operation}}"',
             },
-            // Карта направлений: Наряд зависит только от Наката.
+            // Карта направлений: Инструмент не импортирует операции — он вызывает
+            // их команды процессами.
             {
               from: {
                 element: {
                   type: ['domain', 'application', 'infrastructure', 'cli', 'entry'],
-                  captured: { operation: 'work-orders' },
+                  captured: { operation: 'tools' },
                 },
               },
               disallow: {
                 to: {
                   element: {
                     type: 'entry',
-                    captured: { operation: ['data-modeling', 'verification'] },
+                    captured: { operation: ['data-modeling', 'verification', 'apply'] },
                   },
                 },
               },
               message:
-                'Карта направлений: Наряд (work-orders) зависит только от Наката (apply), найден импорт "{{to.element.captured.operation}}"',
+                'Карта направлений: Инструмент (tools) не импортирует операции — команды вызываются процессами, найден импорт "{{to.element.captured.operation}}"',
+            },
+            // Карта направлений: операции не импортируют Инструмент.
+            {
+              from: {
+                element: {
+                  type: ['domain', 'application', 'infrastructure', 'cli', 'entry'],
+                  captured: { operation: '!tools' },
+                },
+              },
+              disallow: {
+                to: {
+                  element: {
+                    type: 'entry',
+                    captured: { operation: 'tools' },
+                  },
+                },
+              },
+              message:
+                'Карта направлений: операция "{{from.element.captured.operation}}" не импортирует Инструмент (tools)',
             },
             // Служебный код не импортирует корень и операции; обратное разрешено.
             {

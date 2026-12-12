@@ -1,0 +1,315 @@
+// Каталог инструментов сервера — шестнадцать определений по таблице D4:
+// строгие схемы zod, построители команд и пределы ожидания. Необязательные
+// координаты попадают в команду только когда заданы — умолчания живут
+// в команде. Имя и тип Атрибута приходят двумя полями и собираются
+// в обозначение <имя>:<тип> здесь — неверно составленным оно быть не может.
+
+import { z } from 'zod';
+import type { ToolDefinition } from '../application/contracts.ts';
+import type { ToolCall } from '../application/contracts.ts';
+import type { ToolName } from '../domain/tool.ts';
+
+/** Файлы команд Инструментов — относительно корня forge. */
+const FORMATION_CLI = 'src/data-model/data-modeling/cli.ts';
+const APPLY_CLI = 'src/data-model/apply/cli.ts';
+const VERIFICATION_CLI = 'src/data-model/verification/cli.ts';
+
+const SHORT_TIMEOUT_MS = 120_000;
+const LIQUIBASE_TIMEOUT_MS = 600_000;
+
+/** Аргументы вызова, обращающегося к службам с сертификатом. */
+const tlsArguments = {
+  insecure_tls: z.boolean().optional(),
+} as const;
+
+/** Разбор строгой схемой; вне схемы — invalid с именем аргумента. */
+function parse(schema: z.ZodType, args: unknown, build: (value: never) => ToolCall): ToolCall {
+  const result = schema.safeParse(args);
+  if (!result.success) {
+    const issue = result.error.issues[0];
+    const where = issue.path.length > 0 ? issue.path.join('.') : 'аргументы';
+    return { kind: 'invalid', reason: `${where}: ${issue.message}` };
+  }
+  return build(result.data as never);
+}
+
+/** Определение каталога: определение порта и zod-схема для регистрации на MCP. */
+export interface CatalogDefinition extends ToolDefinition {
+  readonly inputSchema: z.ZodType;
+}
+
+/** Определение с общей схемой и построителем. */
+function define(
+  name: ToolName,
+  title: string,
+  description: string,
+  schema: z.ZodType,
+  build: (value: never) => ToolCall,
+): CatalogDefinition {
+  return {
+    name,
+    title,
+    description,
+    inputSchema: schema,
+    parseArguments: (args: unknown): ToolCall => parse(schema, args, build),
+  };
+}
+
+/** Строит команду; flag — необязательная координата «--флаг значение». */
+function command(
+  script: string,
+  args: readonly string[],
+  timeoutMs: number,
+  options: { readonly insecureTls: boolean; readonly paths: readonly string[] },
+): ToolCall {
+  return { kind: 'command', command: { script, args, timeoutMs }, ...options };
+}
+
+/** Необязательная координата — в команде только когда задана. */
+function optional(
+  args: string[],
+  flag: string,
+  value: string | undefined,
+): void {
+  if (value !== undefined) {
+    args.push(flag, value);
+  }
+}
+
+export const TOOL_CATALOG: readonly CatalogDefinition[] = [
+  define(
+    'model_init',
+    'Подготовить модуль модели',
+    'Готовит модуль новой модели: buf.yaml, forge.yaml, копию date.proto и model.proto с пакетом. Возвращает код возврата, stdout и stderr команды формирования.',
+    z.strictObject({ project: z.string(), package: z.string() }),
+    (value: { project: string; package: string }) =>
+      command(FORMATION_CLI, [value.project, 'init', value.package], SHORT_TIMEOUT_MS, {
+        insecureTls: false,
+        paths: [value.project],
+      }),
+  ),
+  define(
+    'model_add_enum',
+    'Добавить перечисление',
+    'Пишет перечисление: нулевое значение и переданные — с 1 по порядку. Возвращает код возврата, stdout и stderr команды формирования.',
+    z.strictObject({ project: z.string(), enum: z.string(), values: z.array(z.string()).min(1) }),
+    (value: { project: string; enum: string; values: string[] }) =>
+      command(FORMATION_CLI, [value.project, 'add-enum', value.enum, ...value.values], SHORT_TIMEOUT_MS, {
+        insecureTls: false,
+        paths: [value.project],
+      }),
+  ),
+  define(
+    'model_add_entity',
+    'Добавить Сущность',
+    'Пишет сообщения <Имя>Id и <Имя> с полем id. Возвращает код возврата, stdout и stderr команды формирования.',
+    z.strictObject({ project: z.string(), entity: z.string() }),
+    (value: { project: string; entity: string }) =>
+      command(FORMATION_CLI, [value.project, 'add-entity', value.entity], SHORT_TIMEOUT_MS, {
+        insecureTls: false,
+        paths: [value.project],
+      }),
+  ),
+  define(
+    'model_add_attribute',
+    'Добавить Атрибут',
+    'Пишет поле Сущности; optional — Атрибут допускает NULL. Имя и тип приходят двумя полями и собираются в обозначение <имя>:<тип>. Возвращает код возврата, stdout и stderr команды формирования.',
+    z.strictObject({
+      project: z.string(),
+      entity: z.string(),
+      attribute: z.string(),
+      type: z.string(),
+      optional: z.boolean().optional(),
+    }),
+    (value: { project: string; entity: string; attribute: string; type: string; optional?: boolean }) => {
+      const args = [value.project, 'add-attribute', value.entity, `${value.attribute}:${value.type}`];
+      if (value.optional === true) {
+        args.push('--optional');
+      }
+      return command(FORMATION_CLI, args, SHORT_TIMEOUT_MS, {
+        insecureTls: false,
+        paths: [value.project],
+      });
+    },
+  ),
+  define(
+    'model_add_enum_value',
+    'Дописать значение перечисления',
+    'Дописывает значение перечисления. Возвращает код возврата, stdout и stderr команды формирования.',
+    z.strictObject({ project: z.string(), enum: z.string(), value: z.string() }),
+    (value: { project: string; enum: string; value: string }) =>
+      command(FORMATION_CLI, [value.project, 'add-enum-value', value.enum, value.value], SHORT_TIMEOUT_MS, {
+        insecureTls: false,
+        paths: [value.project],
+      }),
+  ),
+  define(
+    'model_check',
+    'Сверка 1 черновика',
+    'Проверяет черновик: buf lint, компиляция и правила формата Модели данных. Возвращает код возврата, stdout и stderr команды.',
+    z.strictObject({ project: z.string() }),
+    (value: { project: string }) =>
+      command(FORMATION_CLI, [value.project, 'check'], SHORT_TIMEOUT_MS, {
+        insecureTls: false,
+        paths: [value.project],
+      }),
+  ),
+  define(
+    'model_apply_data_output',
+    'Вывести данные наката',
+    'Превращает Модель данных в Данные наката: Liquibase changelog для PostgreSQL, Index JSON для OpenSearch. Возвращает код возврата и перечень записанных файлов.',
+    z.strictObject({ project: z.string() }),
+    (value: { project: string }) =>
+      command(APPLY_CLI, [value.project], SHORT_TIMEOUT_MS, {
+        insecureTls: false,
+        paths: [value.project],
+      }),
+  ),
+  define(
+    'model_apply_data_export',
+    'Экспортировать комплект данных наката',
+    'Собирает из выведенных Данных наката комплект для применения без forge. Каталог комплекта — внутри корня forge. Возвращает код возврата и место комплекта.',
+    z.strictObject({ project: z.string(), dest: z.string() }),
+    (value: { project: string; dest: string }) =>
+      command(APPLY_CLI, [value.project, 'export', '--dest', value.dest], SHORT_TIMEOUT_MS, {
+        insecureTls: false,
+        paths: [value.project, value.dest],
+      }),
+  ),
+  define(
+    'model_apply_data_check',
+    'Сверка 2 — применимость данных наката',
+    'Проверяет применимость Данных наката к целям Проверочной базы данных без применения: проба Liquibase update-sql и статическая проверка Index JSON. Команда с Liquibase — предел ожидания 600 секунд.',
+    z.strictObject({
+      project: z.string(),
+      database: z.string().optional(),
+      index_prefix: z.string().optional(),
+      ...tlsArguments,
+    }),
+    (value: { project: string; database?: string; index_prefix?: string; insecure_tls?: boolean }) => {
+      const args = [value.project, 'check-apply-data'];
+      optional(args, '--database', value.database);
+      optional(args, '--index-prefix', value.index_prefix);
+      return command(VERIFICATION_CLI, args, LIQUIBASE_TIMEOUT_MS, {
+        insecureTls: value.insecure_tls === true,
+        paths: [value.project],
+      });
+    },
+  ),
+  define(
+    'model_db_verify',
+    'Сверка Модели из базы данных',
+    'Сравнивает Модель из базы данных с черновиком по одной цели: postgresql или opensearch. Возвращает код возврата и отчёт сверки.',
+    z.strictObject({
+      project: z.string(),
+      target: z.enum(['postgresql', 'opensearch']),
+      database: z.string().optional(),
+      index_prefix: z.string().optional(),
+      ...tlsArguments,
+    }),
+    (value: {
+      project: string;
+      target: 'postgresql' | 'opensearch';
+      database?: string;
+      index_prefix?: string;
+      insecure_tls?: boolean;
+    }) => {
+      const args = [value.project, '--target', value.target];
+      optional(args, '--database', value.database);
+      optional(args, '--index-prefix', value.index_prefix);
+      return command(VERIFICATION_CLI, args, SHORT_TIMEOUT_MS, {
+        insecureTls: value.insecure_tls === true,
+        paths: [value.project],
+      });
+    },
+  ),
+  define(
+    'verification_database_ping',
+    'Проверить службы Проверочной базы данных',
+    'Проверяет, что PostgreSQL и OpenSearch отвечают и секреты заданы, ничего не меняя. Возвращает код возврата и вывод команды.',
+    z.strictObject({ database: z.string().optional(), index_prefix: z.string().optional(), ...tlsArguments }),
+    (value: { database?: string; index_prefix?: string; insecure_tls?: boolean }) => {
+      const args = ['ping'];
+      optional(args, '--database', value.database);
+      optional(args, '--index-prefix', value.index_prefix);
+      return command(APPLY_CLI, args, SHORT_TIMEOUT_MS, {
+        insecureTls: value.insecure_tls === true,
+        paths: [],
+      });
+    },
+  ),
+  define(
+    'verification_database_prepare',
+    'Подготовить Проверочную базу данных',
+    'Пересоздаёт базу PostgreSQL и удаляет индексы OpenSearch с префиксом — пустая Проверочная база данных. Возвращает код возврата и вывод команды.',
+    z.strictObject({ database: z.string().optional(), index_prefix: z.string().optional(), ...tlsArguments }),
+    (value: { database?: string; index_prefix?: string; insecure_tls?: boolean }) => {
+      const args = ['prepare'];
+      optional(args, '--database', value.database);
+      optional(args, '--index-prefix', value.index_prefix);
+      return command(APPLY_CLI, args, SHORT_TIMEOUT_MS, {
+        insecureTls: value.insecure_tls === true,
+        paths: [],
+      });
+    },
+  ),
+  define(
+    'verification_database_apply',
+    'Накатить данные наката в Проверочную базу данных',
+    'Применяет Данные наката каталога проекта ко всем целям: сначала Liquibase update, затем индекс по каждому Index JSON. Команда с Liquibase — предел ожидания 600 секунд.',
+    z.strictObject({
+      project: z.string(),
+      database: z.string().optional(),
+      index_prefix: z.string().optional(),
+      ...tlsArguments,
+    }),
+    (value: { project: string; database?: string; index_prefix?: string; insecure_tls?: boolean }) => {
+      const args = [value.project, 'apply'];
+      optional(args, '--database', value.database);
+      optional(args, '--index-prefix', value.index_prefix);
+      return command(APPLY_CLI, args, LIQUIBASE_TIMEOUT_MS, {
+        insecureTls: value.insecure_tls === true,
+        paths: [value.project],
+      });
+    },
+  ),
+  define(
+    'verification_database_clean',
+    'Очистить Проверочную базу данных',
+    'Удаляет базу PostgreSQL и индексы с префиксом и проверяет пустоту. Возвращает код возврата и вывод команды.',
+    z.strictObject({ database: z.string().optional(), index_prefix: z.string().optional(), ...tlsArguments }),
+    (value: { database?: string; index_prefix?: string; insecure_tls?: boolean }) => {
+      const args = ['clean'];
+      optional(args, '--database', value.database);
+      optional(args, '--index-prefix', value.index_prefix);
+      return command(APPLY_CLI, args, SHORT_TIMEOUT_MS, {
+        insecureTls: value.insecure_tls === true,
+        paths: [],
+      });
+    },
+  ),
+  define(
+    'read_draft',
+    'Прочитать черновик',
+    'Возвращает файлы черновика каталога проекта — buf.yaml и proto/ — с путями относительно проекта, размером, контрольной суммой SHA-256 и содержимым. Черновика нет — пустой перечень.',
+    z.strictObject({ project: z.string() }),
+    (value: { project: string }): ToolCall => ({ kind: 'read-draft', project: value.project }),
+  ),
+  define(
+    'read_apply_data',
+    'Прочитать данные наката',
+    'Возвращает файлы Данных наката каталога проекта — корневой changelog, файлы changeset и Index JSON — с путями, размером, контрольной суммой и содержимым. Данных наката нет — пустой перечень.',
+    z.strictObject({ project: z.string() }),
+    (value: { project: string }): ToolCall => ({ kind: 'read-apply-data', project: value.project }),
+  ),
+];
+
+/** Каталог как порт определений: перечень и поиск по имени. */
+export const toolDefinitions = {
+  list(): readonly ToolDefinition[] {
+    return TOOL_CATALOG;
+  },
+  find(name: string): ToolDefinition | undefined {
+    return TOOL_CATALOG.find((definition) => definition.name === name);
+  },
+};
