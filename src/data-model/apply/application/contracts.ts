@@ -1,9 +1,16 @@
 // Контракты Приложения: сценарий «Вывод данных наката», порты записи результата,
-// часы и контракты адаптеров целей; реализации живут в Инфраструктуре [CLAR-010..012].
-// Чтение модели и конфигурации — общие контракты src/data-model/.
+// часы и контракты адаптеров целей; сценарии Наката в Проверочную базу данных —
+// порты служебного подключения, индексов, миграций и вывода; реализации живут
+// в Инфраструктуре [CLAR-010..012]. Чтение модели и конфигурации — общие
+// контракты src/data-model/.
 
 import type { DomainModel } from '../../index.ts';
 import type { VersionTimestamp } from '../domain/version-timestamp.ts';
+import type { MigrationRun } from '../domain/migration-failure.ts';
+import type {
+  VerificationDatabaseName,
+  VerificationIndexPrefix,
+} from '../domain/verification-database.ts';
 
 /** Файл каталога результата: путь относительно apply-data/ и содержимое. */
 export interface ResultFile {
@@ -95,3 +102,83 @@ export interface KitManifest {
 export interface KitWriter {
   write(contents: KitContents): Promise<KitManifest>;
 }
+
+/** Порт служебного подключения к Проверочной базе данных: состояние
+ *  PostgreSQL от имени служебной базы postgres. Недоступная служба,
+ *  неподготовленная база и неудавшийся отказ — ошибки окружения. */
+export interface VerificationDatabase {
+  /** Служба отвечает на служебное подключение. */
+  checkConnection(): Promise<void>;
+  /** Целевая база отвечает на подключение; неподготовленная — ошибка
+   *  окружения с подсказкой выполнить подготовку. */
+  requireTarget(): Promise<void>;
+  /** Пересоздание: DROP DATABASE … WITH (FORCE), затем CREATE DATABASE. */
+  recreate(): Promise<void>;
+  /** Удаление базы. */
+  drop(): Promise<void>;
+  /** Базы нет в каталоге pg_database; true — база отсутствует. */
+  absent(): Promise<boolean>;
+}
+
+/** Порт индексов OpenSearch Проверочной базы данных. Перечень — только
+ *  несистемные индексы с префиксом; неудачные удаление и создание —
+ *  ошибки с кодом HTTP и телом ответа. */
+export interface SearchIndices {
+  list(): Promise<readonly string[]>;
+  remove(indexName: string): Promise<void>;
+  create(indexName: string, body: string): Promise<void>;
+}
+
+/** Команда Liquibase над корневым changelogом Данных наката. */
+export type MigrationCommand = 'update' | 'update-sql';
+
+/** Порт миграций Liquibase: код возврата и весь вывод; поток печатается
+ *  в вывод по мере появления. */
+export interface Migrations {
+  run(command: MigrationCommand): Promise<MigrationRun>;
+}
+
+/** Index JSON Данных наката: имя индекса без префикса — из имени файла. */
+export interface IndexFile {
+  readonly name: string;
+  readonly body: string;
+}
+
+/** Порт источника Данных наката каталога проекта: корневой changelog
+ *  обязан читаться, Index JSON — перечень по именам файлов; отсутствие —
+ *  ошибка окружения с подсказкой вывести Данные наката. */
+export interface ApplyDataSource {
+  read(): Promise<readonly IndexFile[]>;
+}
+
+/** Порт вывода: итоговые строки сценариев и поток Liquibase — по мере
+ *  появления. */
+export interface RunOutput {
+  out(text: string): void;
+  err(text: string): void;
+}
+
+/** Репетиция применения над механизмами «Наката» — то, что «Сверка»
+ *  берёт через публичный вход: проверки без изменения состояния. */
+export interface ApplyRehearsal {
+  requireDatabase(): Promise<void>;
+  previewMigrations(): Promise<MigrationRun>;
+  listIndices(): Promise<readonly string[]>;
+  readIndexFiles(): Promise<readonly IndexFile[]>;
+}
+
+/** Вход сценариев Наката в Проверочную базу данных: координаты — имя базы
+ *  и префикс индексов, порты служб — для сообщений вывода. */
+export interface VerificationRunInput {
+  readonly database: VerificationDatabaseName;
+  readonly indexPrefix: VerificationIndexPrefix;
+  readonly postgresqlPort: number;
+  readonly opensearchPort: number;
+}
+
+/** Выход сценария трёх видов: done — выполнено (код 0); not-applied —
+ *  отрицательный результат (код 1); третий вид — ошибка окружения
+ *  EnvironmentError, бросается (код 2). */
+export type VerificationRunOutput =
+  | { readonly status: 'done' }
+  | { readonly status: 'not-applied' };

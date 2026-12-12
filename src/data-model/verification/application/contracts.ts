@@ -92,3 +92,45 @@ export interface DraftCompiler {
 export interface DraftRules {
   check(source: ModelSource): { readonly model: DomainModel; readonly violations: readonly Violation[] };
 }
+
+/** Проба миграций Liquibase: код возврата и весь вывод. */
+export interface MigrationPreview {
+  readonly code: number;
+  readonly output: string;
+}
+
+/** Index JSON Данных наката: имя индекса без префикса — из имени файла. */
+export interface ApplyIndexFile {
+  readonly name: string;
+  readonly body: string;
+}
+
+/** Порт репетиции применения — механизмы «Наката» без изменения состояния:
+ *  целевая база, проба Liquibase update-sql, перечень индексов и чтение
+ *  Index JSON; адаптер над публичным входом «Наката» [DDD-025..026]. */
+export interface ApplyDataProbe {
+  requireDatabase(): Promise<void>;
+  previewMigrations(): Promise<MigrationPreview>;
+  listIndices(): Promise<readonly string[]>;
+  readIndexFiles(): Promise<readonly ApplyIndexFile[]>;
+}
+
+/** Вход Сверки 2: префикс индексов Проверочной базы данных — для имён
+ *  индексов и сообщений вывода. */
+export interface CheckApplyDataInput {
+  readonly indexPrefix: string;
+}
+
+/** Выход Сверки 2 двух видов: applicable — применимы к обеим целям
+ *  (код 0); not-applicable — не применимы (код 1); третий исход — ошибка
+ *  окружения EnvironmentError, бросается (код 2). */
+export type CheckApplyDataOutput =
+  | { readonly status: 'applicable' }
+  | { readonly status: 'not-applicable' };
+
+/** Порт вывода строк Сверки 2: итоговые строки — по мере выполнения,
+ *  поток пробы Liquibase — из инфраструктуры «Наката». */
+export interface CheckApplyDataReporter {
+  out(text: string): void;
+  err(text: string): void;
+}

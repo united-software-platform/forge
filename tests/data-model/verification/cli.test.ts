@@ -1,9 +1,12 @@
 // Задача 4.6: команда без служб — цель не задана, --password, секрет не задан,
 // нарушения черновика со строкой в stderr, недоступная база данных.
+// Задача 5.4: подкоманда check-apply-data — те же правила аргументов Наката.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { mkdtemp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const cli = join(import.meta.dirname, '../../../src/data-model/verification/cli.ts');
@@ -95,4 +98,40 @@ test('неизвестный аргумент — код 2', async () => {
   const result = await runCli([projectDir, '--target', 'postgresql', '--database', 'x', '--verbose']);
   assert.equal(result.code, 2);
   assert.match(result.stderr, /аргументы команды не разобраны/);
+});
+
+test('check-apply-data с --password — код 2, к службам обращения нет', async () => {
+  const result = await runCli([projectDir, 'check-apply-data', '--password', 'nope']);
+  assert.equal(result.code, 2);
+  assert.match(result.stderr, /пароль передаётся только переменной окружения/);
+});
+
+test('check-apply-data с именем вне правила — код 2 до служб', async () => {
+  const result = await runCli([projectDir, 'check-apply-data', '--database', 'orders']);
+  assert.equal(result.code, 2);
+  assert.match(result.stderr, /имя базы данных — forge_verification/);
+  assert.match(result.stderr, /orders/);
+});
+
+test('check-apply-data с префиксом вне правила — код 2 до служб', async () => {
+  const result = await runCli([projectDir, 'check-apply-data', '--index-prefix', 'orders_']);
+  assert.equal(result.code, 2);
+  assert.match(result.stderr, /префикс индексов — forge_verification_/);
+});
+
+test('check-apply-data без секрета — код 2, stderr называет переменную', async () => {
+  const result = await runCli([projectDir, 'check-apply-data'], { PATH: process.env.PATH });
+  assert.equal(result.code, 2);
+  assert.match(result.stderr, /POSTGRES_PASSWORD/);
+});
+
+test('check-apply-data без Данных наката — код 2 с подсказкой', async () => {
+  const empty = await mkdtemp(join(tmpdir(), 'forge-verify-cli-'));
+  const result = await runCli([empty, 'check-apply-data'], {
+    PATH: process.env.PATH,
+    POSTGRES_PASSWORD: 'pg',
+    OPENSEARCH_ADMIN_PASSWORD: 'os',
+  });
+  assert.equal(result.code, 2);
+  assert.match(result.stderr, /Нет данных наката/);
 });

@@ -1,15 +1,32 @@
-// Команда «Вывод данных наката»: аргумент — каталог результата (по умолчанию
-// текущий): моделируемый проект для вывода или каталог результата для экспорта
-// комплекта. Подкоманда export собирает комплект Данных наката в --dest.
-// Коды возврата: 0 — успех и пустой модуль, 1 — нарушения и неполные Данные
-// наката, 2 — ошибка окружения и неверный вызов (D9, экспорт комплекта).
+// Команда «Вывод данных наката» и Накат в Проверочную базу данных:
+// node src/data-model/apply/cli.ts [<каталог>] <подкоманда> [флаги].
+// Каталог моделируемого проекта — первый позиционный аргумент вне перечня
+// подкоманд, по умолчанию текущий. Вызов без подкоманды — вывод данных
+// наката; export — комплект Данных наката для проекта-потребителя;
+// ping, prepare, apply, clean — Накат в Проверочную базу данных, её
+// проверка, подготовка и очистка. Коды возврата: 0 — выполнено и пустой
+// модуль, 1 — нарушения, неполные Данные наката и отрицательный результат
+// Наката, 2 — ошибка окружения и неверный вызов.
 
+import { parseArgs } from 'node:util';
 import { resolve } from 'node:path';
 import { ApplyDataOutputUseCase } from './application/apply-data-output-use-case.ts';
 import { ExportApplyDataKitUseCase } from './application/export-apply-data-kit-use-case.ts';
+import { ApplyToVerificationDatabaseUseCase } from './application/apply-to-verification-database.ts';
+import { CleanVerificationDatabaseUseCase } from './application/clean-verification-database.ts';
+import { PingVerificationDatabaseUseCase } from './application/ping-verification-database.ts';
+import { PrepareVerificationDatabaseUseCase } from './application/prepare-verification-database.ts';
 import { EnvironmentError } from '../shared/index.ts';
 import { createModelReader } from '../index.ts';
 import { createConfigReader } from '../index.ts';
+import { VerificationDatabaseName, VerificationIndexPrefix } from './index.ts';
+import type { VerificationRunOutput } from './index.ts';
+import { readServiceEnvironment } from './infrastructure/verification-database/environment.ts';
+import { PostgresqlAdminVerificationDatabase } from './infrastructure/verification-database/postgresql-admin.ts';
+import { OpensearchVerificationIndices } from './infrastructure/verification-database/opensearch-indices.ts';
+import { LiquibaseMigrations } from './infrastructure/verification-database/liquibase-migrations.ts';
+import { DirectoryApplyDataSource } from './infrastructure/verification-database/apply-data-source.ts';
+import { ProcessRunOutput } from './infrastructure/run-output.ts';
 import { DirectoryResultWriter } from './infrastructure/result-writer.ts';
 import { DirectoryLayoutSource } from './infrastructure/kit/source.ts';
 import { DirectoryKitWriter } from './infrastructure/kit/writer.ts';
@@ -17,51 +34,170 @@ import { LiquibaseChangelogAdapter } from './infrastructure/liquibase/adapter.ts
 import { OpensearchIndexAdapter } from './infrastructure/opensearch/adapter.ts';
 import { SystemClock } from './infrastructure/system-clock.ts';
 
-interface ExportArgs {
-  readonly dest: string;
-}
+const forgeRoot = resolve(import.meta.dirname, '../../..');
 
-/** Разбор вызова: каталог результата, режим вывода или флаги экспорта.
- *  Возвращает undefined, когда вызов неверен — сообщение уже напечатано. */
-function parseArgs(argv: readonly string[]): { resultDir: string } | { resultDir: string; exportArgs: ExportArgs } | undefined {
-  const resultDir = resolve(argv[0] ?? '.');
-  const subcommand = argv[1];
-  if (subcommand === undefined) {
-    return { resultDir };
-  }
-  if (subcommand !== 'export') {
-    process.stderr.write(`неизвестная подкоманда или флаг: ${subcommand}; вызов: cli.ts <проект> [export --dest <каталог комплекта>]\n`);
-    return undefined;
-  }
-  let dest: string | undefined;
-  for (let i = 2; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === '--dest' && i + 1 < argv.length) {
-      dest = resolve(argv[i + 1]);
-      i += 1;
-    } else {
-      process.stderr.write(`неизвестный флаг: ${arg}; экспорт: cli.ts <каталог результата> export --dest <каталог комплекта>\n`);
-      return undefined;
-    }
-  }
-  if (dest === undefined) {
-    process.stderr.write('экспорту нужен каталог комплекта: cli.ts <каталог результата> export --dest <каталог комплекта>\n');
-    return undefined;
-  }
-  return { resultDir, exportArgs: { dest } };
-}
+const SUBCOMMANDS = new Set(['export', 'ping', 'prepare', 'apply', 'clean']);
+const RUN_SUBCOMMANDS = new Set(['ping', 'prepare', 'apply', 'clean']);
+const RUN_USAGE = 'допустимы: ping, prepare, apply, clean, export';
 
-const args = parseArgs(process.argv.slice(2));
-if (args === undefined) {
+function failUsage(message: string): never {
+  process.stderr.write(`${message}\n`);
   process.exit(2);
 }
 
+const argv = process.argv.slice(2);
+
+// Секрет в аргументе отвергается до разбора остальных (ENV-005).
+if (argv.some((arg) => arg === '--password' || arg.startsWith('--password='))) {
+  failUsage(
+    'пароль передаётся только переменной окружения (POSTGRES_PASSWORD для postgresql, OPENSEARCH_ADMIN_PASSWORD для opensearch), аргументом он не принимается',
+  );
+}
+
+let args: ReturnType<typeof parseArgs>;
 try {
-  if (!('exportArgs' in args)) {
+  args = parseArgs({
+    args: argv,
+    options: {
+      database: { type: 'string' },
+      'index-prefix': { type: 'string' },
+      dest: { type: 'string' },
+    },
+    allowPositionals: true,
+    strict: true,
+  });
+} catch (error) {
+  failUsage(`аргументы команды не разобраны: ${error instanceof Error ? error.message : String(error)}`);
+}
+
+// Каталог проекта — первый позиционный аргумент вне перечня подкоманд.
+const positionals = args.positionals;
+let projectArg: string | undefined;
+let subcommand: string | undefined;
+let extra: string[];
+if (positionals[0] !== undefined && !SUBCOMMANDS.has(positionals[0])) {
+  projectArg = positionals[0];
+  subcommand = positionals[1];
+  extra = positionals.slice(2);
+} else {
+  subcommand = positionals[0];
+  extra = positionals.slice(1);
+}
+if (extra.length > 0) {
+  failUsage(`лишние позиционные аргументы: ${extra.join(' ')}`);
+}
+if (subcommand !== undefined && !SUBCOMMANDS.has(subcommand)) {
+  failUsage(`подкоманда не задана или неизвестна: ${subcommand} (${RUN_USAGE})`);
+}
+
+function option(name: string): string | undefined {
+  const value = args.values[name];
+  return typeof value === 'string' ? value : undefined;
+}
+
+// Флаги подкоманды: --database и --index-prefix — флаги Наката, --dest —
+// флаг export; флаг без своей подкоманды — ошибка вызова.
+if (subcommand === undefined && (option('database') !== undefined || option('index-prefix') !== undefined)) {
+  failUsage(`подкоманда не задана (${RUN_USAGE})`);
+}
+if (subcommand !== 'export' && option('dest') !== undefined) {
+  failUsage(`флаг --dest принимает только подкоманда export (${RUN_USAGE})`);
+}
+
+// --- Накат в Проверочную базу данных --------------------------------------
+
+if (subcommand !== undefined && RUN_SUBCOMMANDS.has(subcommand)) {
+  const projectDir = resolve(forgeRoot, projectArg ?? '.');
+  let database: VerificationDatabaseName;
+  let indexPrefix: VerificationIndexPrefix;
+  try {
+    database = VerificationDatabaseName.from(option('database') ?? 'forge_verification');
+    indexPrefix = VerificationIndexPrefix.from(option('index-prefix') ?? 'forge_verification_');
+  } catch (error) {
+    failUsage(error instanceof Error ? error.message : String(error));
+  }
+
+  try {
+    const serviceEnv = readServiceEnvironment(process.env);
+    const output = new ProcessRunOutput();
+    const runInput = {
+      database,
+      indexPrefix,
+      postgresqlPort: serviceEnv.pgPort,
+      opensearchPort: serviceEnv.osPort,
+    };
+    const verificationDatabase = new PostgresqlAdminVerificationDatabase({
+      host: '127.0.0.1',
+      port: serviceEnv.pgPort,
+      user: 'postgres',
+      password: serviceEnv.postgresPassword,
+      database: database.value,
+    });
+    const indices = new OpensearchVerificationIndices({
+      host: '127.0.0.1',
+      port: serviceEnv.osPort,
+      adminPassword: serviceEnv.opensearchAdminPassword,
+      indexPrefix: indexPrefix.value,
+    });
+    const migrations = new LiquibaseMigrations({
+      forgeRoot,
+      projectDir,
+      host: '127.0.0.1',
+      port: serviceEnv.pgPort,
+      user: 'postgres',
+      password: serviceEnv.postgresPassword,
+      database: database.value,
+      output,
+    });
+    const dataSource = new DirectoryApplyDataSource({ forgeRoot, projectDir });
+
+    let run: VerificationRunOutput;
+    switch (subcommand) {
+      case 'ping':
+        run = await new PingVerificationDatabaseUseCase({ database: verificationDatabase, indices, output }).execute(runInput);
+        break;
+      case 'prepare':
+        run = await new PrepareVerificationDatabaseUseCase({ database: verificationDatabase, indices, output }).execute(runInput);
+        break;
+      case 'apply':
+        run = await new ApplyToVerificationDatabaseUseCase({
+          database: verificationDatabase,
+          indices,
+          migrations,
+          dataSource,
+          output,
+        }).execute(runInput);
+        break;
+      default:
+        run = await new CleanVerificationDatabaseUseCase({ database: verificationDatabase, indices, output }).execute(runInput);
+        break;
+    }
+    process.exit(run.status === 'done' ? 0 : 1);
+  } catch (error) {
+    if (error instanceof EnvironmentError) {
+      process.stderr.write(`${error.message}\n`);
+      process.exit(2);
+    }
+    // Авария — ошибка исполнения, а не трассировка: одна строка и код 2.
+    process.stderr.write(`Команда аварийно завершилась: ${error instanceof Error ? error.message : String(error)}\n`);
+    process.exit(2);
+  }
+}
+
+// --- Вывод данных наката и экспорт комплекта — прежние вызовы -------------
+
+const resultDir = resolve(projectArg ?? '.');
+
+if (subcommand === 'export' && option('dest') === undefined) {
+  failUsage('экспорту нужен каталог комплекта: cli.ts <каталог результата> export --dest <каталог комплекта>');
+}
+
+try {
+  if (subcommand !== 'export') {
     const useCase = new ApplyDataOutputUseCase({
-      modelReader: createModelReader(args.resultDir),
-      configReader: createConfigReader(args.resultDir),
-      resultWriter: new DirectoryResultWriter(args.resultDir),
+      modelReader: createModelReader(resultDir),
+      configReader: createConfigReader(resultDir),
+      resultWriter: new DirectoryResultWriter(resultDir),
       clock: new SystemClock(),
       postgresqlAdapter: new LiquibaseChangelogAdapter(),
       opensearchAdapter: new OpensearchIndexAdapter(),
@@ -87,21 +223,22 @@ try {
     process.exit(0);
   }
 
+  const dest = option('dest') as string;
   const exportUseCase = new ExportApplyDataKitUseCase({
     layoutSource: new DirectoryLayoutSource({
-      resultDir: args.resultDir,
+      resultDir,
       liquibaseLibsDir: resolve('liquibase_libs'),
     }),
-    kitWriter: new DirectoryKitWriter(args.exportArgs.dest),
+    kitWriter: new DirectoryKitWriter(dest),
   });
-  const output = await exportUseCase.execute({ origin: args.resultDir });
+  const output = await exportUseCase.execute({ origin: resultDir });
 
   if (output.status === 'incomplete') {
     process.stderr.write(`Данные наката неполны: нет ${output.missing}\n`);
     process.exit(1);
   }
 
-  console.log(`комплект записан: ${args.exportArgs.dest} (${output.manifest.files.length} файлов)`);
+  console.log(`комплект записан: ${dest} (${output.manifest.files.length} файлов)`);
   process.exit(0);
 } catch (error) {
   if (error instanceof EnvironmentError) {

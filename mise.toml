@@ -67,6 +67,18 @@ run = "node src/data-model/apply/cli.ts"
 description = "Проверить вывод данных наката: tsc --noEmit, node --test, затем доказательства «рабочая» вывода и комплекта Данных наката на службах окружения PostgreSQL и OpenSearch (env-up)"
 run = "npx tsc --noEmit && node --test tests/data-model/apply/ && node tests/data-model/apply/working-check.ts && node tests/data-model/apply/kit-working-check.ts"
 
+[tasks.model-apply-run]
+description = "Накат в Проверочную базу данных: node src/data-model/apply/cli.ts; подкоманда после -- (ping|prepare|apply|clean), перед ней — каталог проекта; флаги --database и --index-prefix (умолчания forge_verification и forge_verification_), пароли — только переменными окружения"
+run = "node src/data-model/apply/cli.ts"
+
+[tasks.model-apply-check]
+description = "Провести Сверку 2 — применимость данных наката без применения: node src/data-model/verification/cli.ts; после -- подкоманда check-apply-data, перед ней — каталог проекта; флаги и правила аргументов — как у Наката в Проверочную базу данных"
+run = "node src/data-model/verification/cli.ts"
+
+[tasks.model-apply-run-check]
+description = "Проверить Накат в Проверочную базу данных и Сверку 2: tsc --noEmit, юнит-тесты apply и verification, затем доказательство «рабочая» на службах окружения PostgreSQL и OpenSearch (env-up)"
+run = "npx tsc --noEmit && node --test tests/data-model/apply/ && node --test tests/data-model/verification/ && node tests/data-model/apply/verification-database-working-check.ts"
+
 [tasks.model-db-verify]
 description = "Сверить Модель из базы данных с черновиком: node src/data-model/verification/cli.ts; аргумент после -- задаёт каталог моделируемого проекта, далее --target postgresql|opensearch и координаты"
 run = "node src/data-model/verification/cli.ts"
