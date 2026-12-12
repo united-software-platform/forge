@@ -2,11 +2,26 @@
 # Общие инструменты наследуются из mise.toml зонтика (mise поднимается по каталогам);
 # здесь закреплены инструменты и задачи самого проекта.
 
+# Включает экспериментальные функции mise — нужно для [daemons] (управление
+# демоном MCP-сервера Нарядов через pitchfork).
+[settings]
+experimental = true
+
 [tools]
 buf = "1.75.0"
 node = "26.13.1"
 liquibase = "5.0.4"
 java = "temurin-21.0.13.1+2.0.LTS"
+
+# Секреты forge-локального окружения (токен сетевого транспорта MCP-сервера
+# Нарядов) — из forge .env, в репозиторий не идут.
+[env]
+_.file = ".env"
+
+# Демон MCP-сервера Нарядов: mise daemons start|stop|restart|status|logs
+# work-order-serve; журнал ведёт pitchfork, среда — как у задач (forge .env).
+[daemons.work-order-serve]
+run = "node src/data-model/work-orders/cli.ts serve --http 127.0.0.1:8765 --dest-root .tmp/forge-kits"
 
 [tasks.model-form]
 description = "Формировать черновик командами Инструмента формирования: node src/data-model/data-modeling/cli.ts; аргументы после -- (каталог проекта, затем команда init|add-entity|add-attribute|add-enum|add-enum-value|check)"
