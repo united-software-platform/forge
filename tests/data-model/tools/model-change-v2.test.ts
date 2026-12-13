@@ -2,16 +2,22 @@
 // model-change-v2.dwf.ts разбирается парсером TypeScript без синтаксических
 // диагностик; каждое имя, переданное помощнику call (и readFiles), входит в
 // перечень TOOL_NAMES публичного входа операции «Инструмент»; в тексте нет
-// запрещённых обращений — файлов команд Инструментов, имени сценария шага 2,
-// git из world.run, files.glob, files.read и artifact.file. Самопроверка —
-// на строках с каждым запрещённым обращением проверяющая функция находит
-// нарушение.
+// запрещённых обращений — дерева исходников forge, имени сценария шага 2,
+// git из world.run, files.glob, files.read и artifact.file.
+//
+// Задача 2.2 изменения model-change-v2-bridge: мост — файл рядом со сценарием —
+// путь .zcode/workflows/<имя>.mjs найден в тексте, файл существует, world.run
+// один, абсолютных путей нет; блок метаданных — валидный YAML (пакет yaml):
+// description и whenToUse — строки, args.intent.required истинно. Самопроверка —
+// на строках с каждым запрещённым обращением, прежней константой TOOLS_CLI и
+// абсолютным путём проверяющие функции находят нарушение.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import ts from 'typescript';
+import { parse } from 'yaml';
 import { TOOL_NAMES } from '../../../src/data-model/tools/index.ts';
 
 const workflowPath = join(import.meta.dirname, '../../../.zcode/workflows/model-change-v2.dwf.ts');
@@ -27,11 +33,9 @@ function parseWorkflow(): ParsedSourceFile {
   return ts.createSourceFile(workflowPath, workflowText, ts.ScriptTarget.Latest, true) as ParsedSourceFile;
 }
 
-/** Запрещённые обращения: файлы команд Инструментов, сценарий шага 2, git и харнес-доступ к файлам. */
+/** Запрещённые обращения: дерево исходников forge, сценарий шага 2, git и харнес-доступ к файлам. */
 const forbidden = [
-  'src/data-model/data-modeling/cli.ts',
-  'src/data-model/apply/cli.ts',
-  'src/data-model/verification/cli.ts',
+  'src/data-model/',
   'model-change.step2',
   'world.run("git"',
   'git.',
@@ -43,6 +47,12 @@ const forbidden = [
 /** Возвращает запрещённые строки, найденные в тексте. */
 function findForbidden(text: string): string[] {
   return forbidden.filter((token) => text.includes(token));
+}
+
+/** Абсолютный путь — строковый литерал, начинающийся с косой черты. */
+function findAbsolutePaths(text: string): string[] {
+  const matches = text.match(/(['"`])\/[^\s'"`]/g);
+  return matches === null ? [] : [...matches];
 }
 
 /** Имена, переданные первыми аргументами-литералами в call и readFiles. */
@@ -82,8 +92,36 @@ test('в тексте процесса нет запрещённых обращ�
   assert.deepEqual(findForbidden(workflowText), []);
 });
 
-test('самопроверка: проверяющая функция находит каждое запрещённое обращение', () => {
+test('мост — файл рядом со сценарием', () => {
+  const match = workflowText.match(/\.zcode\/workflows\/([A-Za-z0-9._-]+\.mjs)/);
+  assert.notEqual(match, null, 'путь .zcode/workflows/<имя>.mjs не найден в тексте сценария');
+  const bridgeName = match?.[1] as string;
+  assert.equal(
+    existsSync(join(import.meta.dirname, '../../../.zcode/workflows', bridgeName)),
+    true,
+    `файл моста ${bridgeName} не существует в каталоге сценария`,
+  );
+  assert.equal((workflowText.match(/world\.run\(/g) ?? []).length, 1, 'world.run встречается не один раз');
+  assert.deepEqual(findAbsolutePaths(workflowText), []);
+});
+
+test('блок метаданных — валидный YAML', () => {
+  const start = workflowText.indexOf('/* zcode-workflow');
+  const end = workflowText.indexOf('*/', start);
+  assert.ok(start !== -1 && end !== -1, 'блок метаданных не найден');
+  const meta = parse(workflowText.slice(start + '/* zcode-workflow'.length, end)) as {
+    description?: unknown;
+    whenToUse?: unknown;
+    args?: { intent?: { required?: unknown } };
+  };
+  assert.equal(typeof meta.description, 'string', 'description не строка');
+  assert.equal(typeof meta.whenToUse, 'string', 'whenToUse не строка');
+  assert.equal(meta.args?.intent?.required === true, true, 'args.intent.required не истинно');
+});
+
+test('самопроверка: проверяющие функции находят каждое нарушение', () => {
   const violating: [string, string][] = [
+    ['дерево исходников forge', 'const bridge = readFileSync("src/data-model/tools/cli.ts");'],
     ['файл команды формирования', 'const check1 = await world.run("node", ["src/data-model/data-modeling/cli.ts", project, "check"]);'],
     ['файл команды вывода', 'const output = await world.run("node", ["src/data-model/apply/cli.ts", project]);'],
     ['файл команды Сверки', 'const pgRun = world.run("node", ["src/data-model/verification/cli.ts", project, "--target", "postgresql"]);'],
@@ -93,10 +131,17 @@ test('самопроверка: проверяющая функция наход
     ['files.glob', 'const draftFiles = await files.glob(`${project}/proto/**/model.proto`);'],
     ['files.read', 'const text = await files.read(`${project}/buf.yaml`);'],
     ['artifact.file', 'await artifact.file("draft", draftPath, { title: "Черновик" });'],
+    ['прежняя константа TOOLS_CLI', 'const TOOLS_CLI = "src/data-model/tools/cli.ts";'],
+    ['абсолютный путь', 'const cli = "/home/user/forge/cli.ts";'],
   ];
   for (const [label, line] of violating) {
-    assert.ok(findForbidden(line).length >= 1, `строка с ${label} не найдена проверяющей функцией`);
+    if (label === 'абсолютный путь') {
+      assert.ok(findAbsolutePaths(line).length >= 1, `строка с ${label} не найдена проверяющей функцией`);
+    } else {
+      assert.ok(findForbidden(line).length >= 1, `строка с ${label} не найдена проверяющей функцией`);
+    }
   }
   // Чистая строка обращений не находит.
   assert.deepEqual(findForbidden('const check1 = await call("model_check", { project });'), []);
+  assert.deepEqual(findAbsolutePaths('const bridge = ".zcode/workflows/forge-bridge.mjs";'), []);
 });

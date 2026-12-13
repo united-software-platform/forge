@@ -1,11 +1,12 @@
 /* zcode-workflow
 description: "Рабочий процесс изменения модели forge model-change-v2: от Намерения
   до схемы в Проверочной базе данных — формирование черновика, три Сверки, Накат,
-  стоп-знаки, согласование; к forge обращается только инструментами MCP."
+  стоп-знаки, согласование; к forge обращается только инструментами MCP —
+  мостом-файлом .zcode/workflows/forge-bridge.mjs рядом со сценарием."
 whenToUse: "Когда нужно провести Изменение модели данных от Намерения до схемы в
   Проверочной базе данных по шагам ADR docs/adr/model-change-workflow.md, не
   привязываясь к машине forge: процесс зовёт только инструменты MCP сервера
-  Инструментов forge."
+  Инструментов forge и переносится копией двух файлов — сценария и моста."
 args:
   intent:
     type: string
@@ -44,7 +45,10 @@ args:
 
 // Рабочий процесс изменения модели (model-change-v2) — от Намерения до схемы
 // в Проверочной базе данных, по шагам решения docs/adr/model-change-workflow.md.
-// К forge обращается только инструментами MCP сервера Инструментов.
+// К forge обращается только инструментами MCP сервера Инструментов — мостом,
+// файлом .zcode/workflows/forge-bridge.mjs рядом со сценарием: идёт к работающему
+// серверу по HTTP, токен — переменная окружения FORGE_MCP_HTTP_TOKEN. Процесс
+// переносится в другой проект ZCode копией двух файлов — сценария и моста.
 //
 // Что чем выполняется:
 // - формирование черновика — субагент «Аналитик» инструментами формирования по MCP
@@ -59,10 +63,12 @@ args:
 // - сценарий git удалён: процесс не определяет ветку, не проверяет Модель на main
 //   и не показывает изменений рабочего дерева; ветка, коммит и слияние — дело
 //   оператора или системы, ведущей процесс;
-// - один запуск на workspace одновременно: база и префикс Проверочной базы данных общие;
-// - инструмент вызывается мостом call — единственная точка, где процесс зависит
-//   от пути внутри forge: при подключённом к сеансу сервере заменяется нативным
-//   инструментом MCP харнеса;
+// - один запуск на сервер Инструментов одновременно: база и префикс Проверочной
+//   базы данных общие;
+// - инструмент вызывается мостом — файлом .zcode/workflows/forge-bridge.mjs
+//   рядом со сценарием, относительным путём от рабочего каталога запуска:
+//   процесс не зависит от машины forge; при подключённом к сеансу сервере
+//   заменяется нативным инструментом MCP харнеса;
 // - пауза пережила сеанс — запускайте заново, а не возобновляйте старый запуск:
 //   возобновление подставляет записанные результаты подготовки, Наката и Сверки 3,
 //   и решение окажется не на свежем результате;
@@ -160,7 +166,7 @@ function errorMessage(error: unknown): string {
 function spawnHint(message: string): string {
   const commandMissing = message.includes("did not run to completion") && message.includes("ENOENT");
   return commandMissing
-    ? "\nКоманда не найдена по PATH процесса ZCode — он не читает профиль оболочки. Рабочему процессу нужны в этом PATH node и шимы mise: так мост и Инструменты получают окружение и секреты."
+    ? "\nКоманда не найдена по PATH процесса ZCode — он не читает профиль оболочки. Рабочему процессу нужен в этом PATH node; инструментам, кроме того, — переменная окружения FORGE_MCP_HTTP_TOKEN и работающий сервер Инструментов (в forge: mise daemons start tools-serve)."
     : "";
 }
 
@@ -186,7 +192,7 @@ const indexPrefix = argText("index_prefix", "forge_verification_");
 const maxAttempts = argCount("max_attempts", 3);
 const insecureTls = argFlag("insecure_tls");
 
-const TOOLS_CLI = "src/data-model/tools/cli.ts";
+const BRIDGE = ".zcode/workflows/forge-bridge.mjs";
 
 /** Результат вызова инструмента по MCP — как у командного гейта: код и вывод. */
 interface ToolRun {
@@ -195,8 +201,8 @@ interface ToolRun {
   stderr: string;
 }
 
-/** Вызов Инструмента по MCP мостом call: результат — как у командного гейта.
- *  Код 3 моста — отказ вызова: исключение завершает запуск «не доведено».
+/** Вызов Инструмента по MCP мостом — файлом процесса: результат — как у командного
+ *  гейта. Код 3 моста — отказ вызова: исключение завершает запуск «не доведено».
  *  Незаданный предел можно только опустить: сериализация аргументов превращает
  *  явный undefined в null, и фасад отклоняет третий аргумент не того вида. */
 async function call(
@@ -206,7 +212,7 @@ async function call(
 ): Promise<ToolRun> {
   const run = await world.run(
     "node",
-    [TOOLS_CLI, "call", tool, JSON.stringify(toolArgs)],
+    [BRIDGE, "call", tool, JSON.stringify(toolArgs)],
     ...(opts === undefined ? [] : [opts]),
   );
   if (run.exitCode === 3) {
@@ -237,7 +243,7 @@ const ROUND_CAP = 12;
 // Потолок числа строк расхождений одной Сверки 3 в отчёте.
 const FINDING_CAP = 20;
 // Liquibase запускает JVM и идёт к базе; сервер ждёт команду до 600 с — мосту
-// добавлен запас на два запуска node и обмен по MCP.
+// добавлен запас на запуск node, обмен по HTTP и разбор ответа.
 const LIQUIBASE_TIMEOUT_MS = 660_000;
 
 const setupProblems: string[] = [];
@@ -279,14 +285,16 @@ const ANALYST_ROLE =
 // Контракт инструментов формирования для задания Аналитика — выписка из docs/reference.md
 // («Формирование модели», «MCP-сервер Инструментов») и спеки model-formation: меняться должен
 // вместе с ними. Кроме справочника — то, что по нему не видно: порядок вызовов, расшифровка
-// отказов и граница Инструмента. Вызовы примера проверены запуском через мост (FRGT-020, задача 2.2).
+// отказов и граница Инструмента. Вызовы примера проверены запуском через мост-файл
+// (изменение model-change-v2-bridge, задача 2.3).
 const examplePackage = packageName === "" ? "forge.example" : packageName;
 const FORMATION_TOOL_CONTRACT = [
   "КОНТРАКТ ИНСТРУМЕНТОВ ФОРМИРОВАНИЯ — полный: работай по нему.",
   "",
   "ВЫЗОВ. Инструмент — один вызов MCP; каталог проекта — аргумент project. Путь к инструментам — любой MCP-клиент: " +
-    "нативные инструменты MCP харнеса, когда сервер forge подключён к сеансу, иначе мост call из корня workspace:",
-  `  node ${TOOLS_CLI} call model_add_entity '{"project": "<проект>", "entity": "Customer"}'`,
+    "нативные инструменты MCP харнеса, когда сервер forge подключён к сеансу, иначе мост — файл .zcode/workflows/forge-bridge.mjs " +
+    "рядом со сценарием, от рабочего каталога запуска:",
+  `  node ${BRIDGE} call model_add_entity '{"project": "<проект>", "entity": "Customer"}'`,
   "  Аргументы — JSON-объект; лишние ключи и значения неверного типа отвергаются до выполнения. " +
     "Справки у инструментов нет.",
   "",
@@ -320,7 +328,9 @@ const FORMATION_TOOL_CONTRACT = [
   "      «…уже есть» или «имя занято» — элемент создан раньше: пропускай и иди дальше;",
   "      «модуль уже есть» — model_init сделан раньше: продолжай без него;",
   "      «вне правила» — приведи имя к правилу выше.",
-  "  2 — вызов не разобран или окружение: аргументы вне схемы, buf не найден. Сверь вызов с контрактом; если buf недоступен — верни refusal.",
+  "  2 — команда не смогла начаться: окружение (buf не найден). Если окружение недоступно — верни refusal.",
+  "  3 — вызова не было: инструмент неизвестен, аргументы вне схемы или не JSON, путь вне корня, превышен предел, отказ сервера, " +
+    "токен не задан или чужой, сервер недоступен. Причина в stderr: исправь вызов; если причина в окружении — верни refusal.",
   "",
   "ГРАНИЦА ИНСТРУМЕНТА — инструменты только добавляют. Удалить, переименовать или изменить существующее, " +
     "ввести ограничение (уникальность, проверка) или тип вне словаря Инструмент не может: попытка — отказ " +
@@ -335,22 +345,22 @@ const FORMATION_TOOL_CONTRACT = [
   "<проект> — каталог проекта из задания. Намерение примера: «Покупатель: имя, дата рождения, заметка. " +
   "Заказ: Покупатель, статус (новое, оплачено, отменено), заметка, время создания. Категория: родительская Категория».",
   "  Новая модель начинается с model_init, пакет из задания:",
-  `  node ${TOOLS_CLI} call model_init '{"project": "<проект>", "package": "${examplePackage}"}'`,
+  `  node ${BRIDGE} call model_init '{"project": "<проект>", "package": "${examplePackage}"}'`,
   "  далее:",
-  `  node ${TOOLS_CLI} call model_add_enum '{"project": "<проект>", "enum": "OrderStatus", "values": ["NEW", "PAID"]}'`,
-  `  node ${TOOLS_CLI} call model_add_entity '{"project": "<проект>", "entity": "Customer"}'`,
-  `  node ${TOOLS_CLI} call model_add_entity '{"project": "<проект>", "entity": "Order"}'`,
-  `  node ${TOOLS_CLI} call model_add_entity '{"project": "<проект>", "entity": "Category"}'`,
-  `  node ${TOOLS_CLI} call model_add_attribute '{"project": "<проект>", "entity": "Customer", "attribute": "name", "type": "string"}'`,
-  `  node ${TOOLS_CLI} call model_add_attribute '{"project": "<проект>", "entity": "Customer", "attribute": "birth_date", "type": "Date"}'`,
-  `  node ${TOOLS_CLI} call model_add_attribute '{"project": "<проект>", "entity": "Customer", "attribute": "note", "type": "string", "optional": true}'`,
-  `  node ${TOOLS_CLI} call model_add_attribute '{"project": "<проект>", "entity": "Order", "attribute": "customer", "type": "Customer"}'`,
-  `  node ${TOOLS_CLI} call model_add_attribute '{"project": "<проект>", "entity": "Order", "attribute": "status", "type": "OrderStatus"}'`,
-  `  node ${TOOLS_CLI} call model_add_attribute '{"project": "<проект>", "entity": "Order", "attribute": "note", "type": "string", "optional": true}'`,
-  `  node ${TOOLS_CLI} call model_add_attribute '{"project": "<проект>", "entity": "Order", "attribute": "created_at", "type": "Timestamp"}'`,
-  `  node ${TOOLS_CLI} call model_add_attribute '{"project": "<проект>", "entity": "Category", "attribute": "parent", "type": "Category", "optional": true}'`,
-  `  node ${TOOLS_CLI} call model_add_enum_value '{"project": "<проект>", "enum": "OrderStatus", "value": "CANCELLED"}'`,
-  `  node ${TOOLS_CLI} call model_check '{"project": "<проект>"}'`,
+  `  node ${BRIDGE} call model_add_enum '{"project": "<проект>", "enum": "OrderStatus", "values": ["NEW", "PAID"]}'`,
+  `  node ${BRIDGE} call model_add_entity '{"project": "<проект>", "entity": "Customer"}'`,
+  `  node ${BRIDGE} call model_add_entity '{"project": "<проект>", "entity": "Order"}'`,
+  `  node ${BRIDGE} call model_add_entity '{"project": "<проект>", "entity": "Category"}'`,
+  `  node ${BRIDGE} call model_add_attribute '{"project": "<проект>", "entity": "Customer", "attribute": "name", "type": "string"}'`,
+  `  node ${BRIDGE} call model_add_attribute '{"project": "<проект>", "entity": "Customer", "attribute": "birth_date", "type": "Date"}'`,
+  `  node ${BRIDGE} call model_add_attribute '{"project": "<проект>", "entity": "Customer", "attribute": "note", "type": "string", "optional": true}'`,
+  `  node ${BRIDGE} call model_add_attribute '{"project": "<проект>", "entity": "Order", "attribute": "customer", "type": "Customer"}'`,
+  `  node ${BRIDGE} call model_add_attribute '{"project": "<проект>", "entity": "Order", "attribute": "status", "type": "OrderStatus"}'`,
+  `  node ${BRIDGE} call model_add_attribute '{"project": "<проект>", "entity": "Order", "attribute": "note", "type": "string", "optional": true}'`,
+  `  node ${BRIDGE} call model_add_attribute '{"project": "<проект>", "entity": "Order", "attribute": "created_at", "type": "Timestamp"}'`,
+  `  node ${BRIDGE} call model_add_attribute '{"project": "<проект>", "entity": "Category", "attribute": "parent", "type": "Category", "optional": true}'`,
+  `  node ${BRIDGE} call model_add_enum_value '{"project": "<проект>", "enum": "OrderStatus", "value": "CANCELLED"}'`,
+  `  node ${BRIDGE} call model_check '{"project": "<проект>"}'`,
   "Инструмент запишет: перечисление OrderStatus — ORDER_STATUS_UNSPECIFIED, NEW, PAID, CANCELLED; Сущности " +
     "Customer (id, name, birth_date, note), Order (id, customer типа CustomerId, status, note, created_at), " +
     "Category (id, parent типа CategoryId). Заметка и родительская Категория — необязательные.",
