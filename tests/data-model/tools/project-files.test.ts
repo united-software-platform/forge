@@ -16,20 +16,23 @@ async function makeProject(): Promise<string> {
   return project;
 }
 
-test('сформированный черновик: buf.yaml и proto/** с содержимым и суммой', async () => {
+test('сформированный модуль: buf.yaml, forge.yaml, proto/** и vendor/** с содержимым и суммой', async () => {
   const project = await makeProject();
   await mkdir(join(project, 'proto', 'orders'), { recursive: true });
+  await mkdir(join(project, 'vendor', 'googleapis', 'google', 'type'), { recursive: true });
   await writeFile(join(project, 'buf.yaml'), 'version: v2\n');
+  await writeFile(join(project, 'forge.yaml'), 'targets: {}\n');
   await writeFile(join(project, 'proto', 'orders', 'model.proto'), 'syntax = "proto3";\n');
+  await writeFile(join(project, 'vendor', 'googleapis', 'google', 'type', 'date.proto'), 'syntax = "proto3";\n');
 
   const files = new DirectoryProjectFiles({ forgeRoot: join(project, '..') });
   const draft = await files.readDraft('project');
   assert.deepEqual(
     draft.map((file) => file.path),
-    ['buf.yaml', 'proto/orders/model.proto'],
+    ['buf.yaml', 'forge.yaml', 'proto/orders/model.proto', 'vendor/googleapis/google/type/date.proto'],
   );
 
-  const proto = draft[1];
+  const proto = draft[2];
   assert.equal(proto.content, 'syntax = "proto3";\n');
   assert.equal(proto.size, Buffer.byteLength('syntax = "proto3";\n', 'utf8'));
   assert.equal(proto.sha256, createHash('sha256').update('syntax = "proto3";\n').digest('hex'));
@@ -40,6 +43,18 @@ test('проект без черновика — пустой перечень',
   await mkdir(project, { recursive: true });
   const files = new DirectoryProjectFiles({ forgeRoot: join(project, '..') });
   assert.deepEqual(await files.readDraft('project'), []);
+});
+
+test('модуль без forge.yaml и vendor — только buf.yaml и proto/**', async () => {
+  const project = await makeProject();
+  await mkdir(join(project, 'proto'), { recursive: true });
+  await writeFile(join(project, 'buf.yaml'), 'version: v2\n');
+  await writeFile(join(project, 'proto', 'model.proto'), 'syntax = "proto3";\n');
+  const files = new DirectoryProjectFiles({ forgeRoot: join(project, '..') });
+  assert.deepEqual(
+    (await files.readDraft('project')).map((file) => file.path),
+    ['buf.yaml', 'proto/model.proto'],
+  );
 });
 
 test('выведенные Данные наката: каждый файл apply-data/**', async () => {

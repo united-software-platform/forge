@@ -1,12 +1,13 @@
-// Команда «Вывод данных наката» и Накат в Проверочную базу данных:
-// node src/data-model/apply/cli.ts [<каталог>] <подкоманда> [флаги].
+// Команда «Вывод данных наката», экспорт комплекта и Накат в Проверочную
+// базу данных: node src/data-model/apply/cli.ts [<каталог>] <подкоманда> [флаги].
 // Каталог моделируемого проекта — первый позиционный аргумент вне перечня
 // подкоманд, по умолчанию текущий. Вызов без подкоманды — вывод данных
-// наката; export — комплект Данных наката для проекта-потребителя;
-// ping, prepare, apply, clean — Накат в Проверочную базу данных, её
-// проверка, подготовка и очистка. Коды возврата: 0 — выполнено и пустой
-// модуль, 1 — нарушения, неполные Данные наката и отрицательный результат
-// Наката, 2 — ошибка окружения и неверный вызов.
+// наката; export — комплект Данных наката для проекта-потребителя: в каталог
+// (--dest) или документом в стандартный вывод (--stdout); ping, prepare,
+// apply, clean — Накат в Проверочную базу данных, её проверка, подготовка
+// и очистка. Коды возврата: 0 — выполнено и пустой модуль, 1 — нарушения,
+// неполные Данные наката и отрицательный результат Наката, 2 — ошибка
+// окружения и неверный вызов.
 
 import { parseArgs } from 'node:util';
 import { resolve } from 'node:path';
@@ -30,6 +31,8 @@ import { ProcessRunOutput } from './infrastructure/run-output.ts';
 import { DirectoryResultWriter } from './infrastructure/result-writer.ts';
 import { DirectoryLayoutSource } from './infrastructure/kit/source.ts';
 import { DirectoryKitWriter } from './infrastructure/kit/writer.ts';
+import { MemoryKitWriter } from './infrastructure/kit/memory-writer.ts';
+import { kitDocument } from './infrastructure/kit/document.ts';
 import { LiquibaseChangelogAdapter } from './infrastructure/liquibase/adapter.ts';
 import { OpensearchIndexAdapter } from './infrastructure/opensearch/adapter.ts';
 import { SystemClock } from './infrastructure/system-clock.ts';
@@ -62,6 +65,7 @@ try {
       database: { type: 'string' },
       'index-prefix': { type: 'string' },
       dest: { type: 'string' },
+      stdout: { type: 'boolean' },
     },
     allowPositionals: true,
     strict: true,
@@ -95,13 +99,17 @@ function option(name: string): string | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
-// Флаги подкоманды: --database и --index-prefix — флаги Наката, --dest —
-// флаг export; флаг без своей подкоманды — ошибка вызова.
+function flag(name: string): boolean {
+  return args.values[name] === true;
+}
+
+// Флаги подкоманды: --database и --index-prefix — флаги Наката, --dest
+// и --stdout — флаги export; флаг без своей подкоманды — ошибка вызова.
 if (subcommand === undefined && (option('database') !== undefined || option('index-prefix') !== undefined)) {
   failUsage(`подкоманда не задана (${RUN_USAGE})`);
 }
-if (subcommand !== 'export' && option('dest') !== undefined) {
-  failUsage(`флаг --dest принимает только подкоманда export (${RUN_USAGE})`);
+if (subcommand !== 'export' && (option('dest') !== undefined || flag('stdout'))) {
+  failUsage(`флаги --dest и --stdout принимает только подкоманда export (${RUN_USAGE})`);
 }
 
 // --- Накат в Проверочную базу данных --------------------------------------
@@ -187,9 +195,16 @@ if (subcommand !== undefined && RUN_SUBCOMMANDS.has(subcommand)) {
 // --- Вывод данных наката и экспорт комплекта — прежние вызовы -------------
 
 const resultDir = resolve(projectArg ?? '.');
+// Форма комплекта: каталог (--dest) или документ в стандартный вывод (--stdout).
+const documentForm = subcommand === 'export' && flag('stdout');
 
-if (subcommand === 'export' && option('dest') === undefined) {
-  failUsage('экспорту нужен каталог комплекта: cli.ts <каталог результата> export --dest <каталог комплекта>');
+if (subcommand === 'export' && option('dest') === undefined && !documentForm) {
+  failUsage(
+    'экспорту нужна форма комплекта: cli.ts <каталог результата> export --dest <каталог комплекта> | --stdout',
+  );
+}
+if (subcommand === 'export' && option('dest') !== undefined && documentForm) {
+  failUsage('флаги --dest и --stdout исключают друг друга: комплект записывается в каталог или печатается документом');
 }
 
 try {
@@ -223,23 +238,40 @@ try {
     process.exit(0);
   }
 
-  const dest = option('dest') as string;
-  const exportUseCase = new ExportApplyDataKitUseCase({
-    layoutSource: new DirectoryLayoutSource({
-      resultDir,
-      liquibaseLibsDir: resolve('liquibase_libs'),
-    }),
-    kitWriter: new DirectoryKitWriter(dest),
-  });
-  const output = await exportUseCase.execute({ origin: resultDir });
+  if (documentForm) {
+    // Документом: та же сборка комплекта писателем в память, файлы не записываются.
+    const writer = new MemoryKitWriter();
+    const output = await new ExportApplyDataKitUseCase({
+      layoutSource: new DirectoryLayoutSource({ resultDir, liquibaseLibsDir: resolve('liquibase_libs') }),
+      kitWriter: writer,
+    }).execute({ origin: resultDir });
 
-  if (output.status === 'incomplete') {
-    process.stderr.write(`Данные наката неполны: нет ${output.missing}\n`);
-    process.exit(1);
+    if (output.status === 'incomplete') {
+      process.stderr.write(`Данные наката неполны: нет ${output.missing}\n`);
+      process.exit(1);
+    }
+
+    process.stdout.write(`${JSON.stringify(kitDocument(writer.files))}\n`);
+    process.exitCode = 0;
+  } else {
+    const dest = option('dest') as string;
+    const exportUseCase = new ExportApplyDataKitUseCase({
+      layoutSource: new DirectoryLayoutSource({
+        resultDir,
+        liquibaseLibsDir: resolve('liquibase_libs'),
+      }),
+      kitWriter: new DirectoryKitWriter(dest),
+    });
+    const output = await exportUseCase.execute({ origin: resultDir });
+
+    if (output.status === 'incomplete') {
+      process.stderr.write(`Данные наката неполны: нет ${output.missing}\n`);
+      process.exit(1);
+    }
+
+    console.log(`комплект записан: ${dest} (${output.manifest.files.length} файлов)`);
+    process.exit(0);
   }
-
-  console.log(`комплект записан: ${dest} (${output.manifest.files.length} файлов)`);
-  process.exit(0);
 } catch (error) {
   if (error instanceof EnvironmentError) {
     process.stderr.write(`${error.message}\n`);

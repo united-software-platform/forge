@@ -45,7 +45,7 @@ async function connect(): Promise<Client> {
   return client;
 }
 
-test('перечень инструментов — шестнадцать имён каталога и ни одного сверх', async () => {
+test('перечень инструментов — семнадцать имён каталога и ни одного сверх', async () => {
   const client = await connect();
   const listed = await client.listTools();
   assert.deepEqual(
@@ -123,10 +123,41 @@ test('форма результата чтения: перечень файло�
   };
   const paths = payload.files.map((file) => file.path);
   assert.equal(paths.includes('buf.yaml'), true, `файлы: ${paths.join(', ')}`);
+  assert.equal(paths.includes('forge.yaml'), true, 'модуль целиком: конфигурация целей');
+  assert.equal(paths.includes('vendor/googleapis/google/type/date.proto'), true, 'модуль целиком: vendor/');
   assert.equal(paths.some((path) => path.startsWith('proto/') && path.endsWith('model.proto')), true);
   for (const file of payload.files) {
     assert.match(file.sha256, /^[0-9a-f]{64}$/);
     assert.equal(file.size, Buffer.byteLength(file.content, 'utf8'));
+  }
+  await client.close();
+});
+
+test('read_apply_data_kit: результат команды экспорта документом — код 0 и комплект в stdout', async () => {
+  const client = await connect();
+  const response = (await client.callTool({
+    name: 'read_apply_data_kit',
+    arguments: { project: supportProject },
+  })) as ToolResponse;
+  assert.equal(response.isError === true, false, 'не отказ');
+  const payload = response.structuredContent as { command: string; exitCode: number; stdout: string; stderr: string };
+  assert.equal(payload.exitCode, 0, `stderr: ${payload.stderr}`);
+  assert.match(payload.command, /apply\/cli\.ts tests\/support\/project export --stdout/);
+
+  const document = JSON.parse(payload.stdout) as { files: { path: string; size: number; sha256: string }[] };
+  const paths = document.files.map((file) => file.path);
+  for (const required of [
+    'changelogs/root-changelog.xml',
+    'opensearch/customer.json',
+    'liquibase_libs/postgresql-42.7.14.jar',
+    'README.md',
+    'apply.sh',
+    'manifest.json',
+  ]) {
+    assert.equal(paths.includes(required), true, `в документе нет ${required}: ${paths.join(', ')}`);
+  }
+  for (const file of document.files) {
+    assert.match(file.sha256, /^[0-9a-f]{64}$/);
   }
   await client.close();
 });

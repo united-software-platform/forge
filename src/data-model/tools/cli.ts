@@ -101,10 +101,13 @@ try {
     });
     process.stdout.write(outcome.stdout);
     process.stderr.write(outcome.stderr);
-    process.exit(outcome.code);
+    // Код возврата — через exitCode: процесс завершится сам, когда вывод
+    // дойдёт целиком. process.exit обрывал бы большой вывод — комплект
+    // документом занимает мегабайты.
+    process.exitCode = outcome.code;
+  } else {
+    fail(usage);
   }
-
-  fail(usage);
 } catch (error) {
   fail(error instanceof Error ? error.message : String(error));
 }

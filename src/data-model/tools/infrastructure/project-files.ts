@@ -1,13 +1,16 @@
-// Чтение материала проекта: buf.yaml и proto/** — черновик, apply-data/** —
-// Данные наката. Пути — относительно каталога проекта, у каждого файла
-// размер, контрольная сумма SHA-256 и содержимое. Материала нет — пустой
-// перечень, не отказ: «выводить нечего» — результат, по которому процесс
-// ветвится.
+// Чтение материала проекта: buf.yaml, forge.yaml, vendor/** и proto/** —
+// черновик, модуль модели целиком; apply-data/** — Данные наката. Пути —
+// относительно каталога проекта, у каждого файла размер, контрольная сумма
+// SHA-256 и содержимое. Материала нет — пустой перечень, не отказ:
+// «выводить нечего» — результат, по которому процесс ветвится.
 
 import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
 import type { ProjectFile, ProjectFiles } from '../application/contracts.ts';
+
+/** Файлы модуля модели в корне каталога проекта. */
+const MODULE_ROOT_FILES = ['buf.yaml', 'forge.yaml'] as const;
 
 export interface ProjectFilesOptions {
   /** Корень forge: каталог проекта задаётся относительно него. */
@@ -24,11 +27,14 @@ export class DirectoryProjectFiles implements ProjectFiles {
   async readDraft(project: string): Promise<readonly ProjectFile[]> {
     const projectDir = resolve(this.options.forgeRoot, project);
     const files: ProjectFile[] = [];
-    const bufYaml = await this.readFile(join(projectDir, 'buf.yaml'), projectDir);
-    if (bufYaml !== undefined) {
-      files.push(bufYaml);
+    for (const name of MODULE_ROOT_FILES) {
+      const file = await this.readFile(join(projectDir, name), projectDir);
+      if (file !== undefined) {
+        files.push(file);
+      }
     }
     files.push(...(await this.readTree(join(projectDir, 'proto'), projectDir)));
+    files.push(...(await this.readTree(join(projectDir, 'vendor'), projectDir)));
     return files;
   }
 

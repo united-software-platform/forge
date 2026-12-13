@@ -103,6 +103,19 @@ export interface KitWriter {
   write(contents: KitContents): Promise<KitManifest>;
 }
 
+/** Файл документа комплекта: путь относительно комплекта, размер и
+ *  контрольная сумма; содержимое — текстом, у двоичного файла — байты в Base64. */
+export type KitDocumentFile = {
+  readonly path: string;
+  readonly size: number;
+  readonly sha256: string;
+} & ({ readonly content: string } | { readonly contentBase64: string });
+
+/** Документ комплекта: комплект одним документом — для передачи по потоку. */
+export interface KitDocument {
+  readonly files: readonly KitDocumentFile[];
+}
+
 /** Порт служебного подключения к Проверочной базе данных: состояние
  *  PostgreSQL от имени служебной базы postgres. Недоступная служба,
  *  неподготовленная база и неудавшийся отказ — ошибки окружения. */

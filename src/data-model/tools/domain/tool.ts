@@ -21,6 +21,7 @@ export const TOOL_NAMES = [
   'verification_database_clean',
   'read_draft',
   'read_apply_data',
+  'read_apply_data_kit',
 ] as const;
 
 export type ToolName = (typeof TOOL_NAMES)[number];

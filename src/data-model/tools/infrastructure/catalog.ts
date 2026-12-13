@@ -1,4 +1,4 @@
-// Каталог инструментов сервера — шестнадцать определений по таблице D4:
+// Каталог инструментов сервера — семнадцать определений по таблице D4:
 // строгие схемы zod, построители команд и пределы ожидания. Необязательные
 // координаты попадают в команду только когда заданы — умолчания живут
 // в команде. Имя и тип Атрибута приходят двумя полями и собираются
@@ -291,7 +291,7 @@ export const TOOL_CATALOG: readonly CatalogDefinition[] = [
   define(
     'read_draft',
     'Прочитать черновик',
-    'Возвращает файлы черновика каталога проекта — buf.yaml и proto/ — с путями относительно проекта, размером, контрольной суммой SHA-256 и содержимым. Черновика нет — пустой перечень.',
+    'Возвращает файлы черновика каталога проекта — модуль модели: buf.yaml, forge.yaml, vendor/ и proto/ — с путями относительно проекта, размером, контрольной суммой SHA-256 и содержимым. Модуля нет — пустой перечень.',
     z.strictObject({ project: z.string() }),
     (value: { project: string }): ToolCall => ({ kind: 'read-draft', project: value.project }),
   ),
@@ -301,6 +301,17 @@ export const TOOL_CATALOG: readonly CatalogDefinition[] = [
     'Возвращает файлы Данных наката каталога проекта — корневой changelog, файлы changeset и Index JSON — с путями, размером, контрольной суммой и содержимым. Данных наката нет — пустой перечень.',
     z.strictObject({ project: z.string() }),
     (value: { project: string }): ToolCall => ({ kind: 'read-apply-data', project: value.project }),
+  ),
+  define(
+    'read_apply_data_kit',
+    'Прочитать комплект Данных наката',
+    'Собирает комплект для применения без forge и возвращает результат команды экспорта документом: при коде 0 stdout несёт JSON с файлами комплекта — корневой changelog, файлы changeset, Index JSON, пакеты драйвера, манифест, инструкция и сценарий наката — их размером и контрольной суммой SHA-256; двоичные файлы — в contentBase64. Данные наката неполны — код 1, пакеты драйвера не подготовлены — код 2.',
+    z.strictObject({ project: z.string() }),
+    (value: { project: string }) =>
+      command(APPLY_CLI, [value.project, 'export', '--stdout'], SHORT_TIMEOUT_MS, {
+        insecureTls: false,
+        paths: [value.project],
+      }),
   ),
 ];
 

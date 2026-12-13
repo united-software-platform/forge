@@ -3,7 +3,7 @@
 // диагностик; каждое имя, переданное помощнику call (и readFiles), входит в
 // перечень TOOL_NAMES публичного входа операции «Инструмент»; в тексте нет
 // запрещённых обращений — дерева исходников forge, имени сценария шага 2,
-// git из world.run, files.glob, files.read и artifact.file.
+// git из world.run, files.glob и files.read.
 //
 // Задача 2.2 изменения model-change-v2-bridge: мост — файл рядом со сценарием —
 // путь .zcode/workflows/<имя>.mjs найден в тексте, файл существует, world.run
@@ -11,6 +11,12 @@
 // description и whenToUse — строки, args.intent.required истинно. Самопроверка —
 // на строках с каждым запрещённым обращением, прежней константой TOOLS_CLI и
 // абсолютным путём проверяющие функции находят нарушение.
+//
+// Задача 4.3 изменения model-change-delivery: запуск моста сведён к одному
+// помощнику runBridge с подкомандами call и deliver; карточка файла
+// (artifact.file) публикуется только по пути, который начинается переменной
+// destination, — проверка по синтаксическому дереву, самопроверка на карточке
+// с чужим путём находит нарушение; аргумент destination — строка без required.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -41,7 +47,6 @@ const forbidden = [
   'git.',
   'files.glob',
   'files.read',
-  'artifact.file',
 ];
 
 /** Возвращает запрещённые строки, найденные в тексте. */
@@ -70,6 +75,52 @@ function calledNames(source: ts.SourceFile): string[] {
   };
   visit(source);
   return names;
+}
+
+/** Карточки файла (artifact.file) с путём вне каталога назначения: путь —
+ *  шаблонная строка, которая начинается переменной destination. Карточка
+ *  читает рабочий каталог запуска — процессу нельзя читать дерево forge. */
+function fileCardsOutsideDestination(source: ts.SourceFile): string[] {
+  const outside: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && node.expression.getText(source) === 'artifact.file') {
+      const path = node.arguments[1];
+      const startsWithDestination =
+        path !== undefined &&
+        ts.isTemplateExpression(path) &&
+        path.head.text === '' &&
+        path.templateSpans.length > 0 &&
+        ts.isIdentifier(path.templateSpans[0].expression) &&
+        path.templateSpans[0].expression.text === 'destination';
+      if (!startsWithDestination) {
+        outside.push(path === undefined ? '<путь не задан>' : path.getText(source));
+      }
+    }
+    node.forEachChild(visit);
+  };
+  visit(source);
+  return outside;
+}
+
+/** Подкоманды, с которыми процесс запускает мост: первый элемент массива аргументов в вызовах runBridge. */
+function bridgeSubcommands(source: ts.SourceFile): string[] {
+  const names: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && node.expression.getText(source) === 'runBridge') {
+      const first = node.arguments[0];
+      const subcommand = first !== undefined && ts.isArrayLiteralExpression(first) ? first.elements[0] : undefined;
+      if (subcommand !== undefined && ts.isStringLiteralLike(subcommand)) {
+        names.push(subcommand.text);
+      }
+    }
+    node.forEachChild(visit);
+  };
+  visit(source);
+  return names;
+}
+
+function parseLine(line: string): ts.SourceFile {
+  return ts.createSourceFile('check.ts', line, ts.ScriptTarget.Latest, true);
 }
 
 test('тело процесса разбирается парсером TypeScript без синтаксических диагностик', () => {
@@ -105,6 +156,18 @@ test('мост — файл рядом со сценарием', () => {
   assert.deepEqual(findAbsolutePaths(workflowText), []);
 });
 
+test('мост запускается одним помощником с подкомандами call, deliver и inspect', () => {
+  const source = parseWorkflow();
+  assert.deepEqual(bridgeSubcommands(source), ['call', 'deliver', 'inspect']);
+  assert.equal((workflowText.match(/await runBridge\(/g) ?? []).length, 3, 'у моста три входа: вызов Инструмента, доставка и осмотр назначения');
+});
+
+test('карточка файла публикуется только по пути внутри каталога назначения', () => {
+  const source = parseWorkflow();
+  assert.deepEqual(fileCardsOutsideDestination(source), []);
+  assert.equal((workflowText.match(/artifact\.file\(/g) ?? []).length, 1, 'карточка файла одна — инструкция комплекта');
+});
+
 test('блок метаданных — валидный YAML', () => {
   const start = workflowText.indexOf('/* zcode-workflow');
   const end = workflowText.indexOf('*/', start);
@@ -112,11 +175,17 @@ test('блок метаданных — валидный YAML', () => {
   const meta = parse(workflowText.slice(start + '/* zcode-workflow'.length, end)) as {
     description?: unknown;
     whenToUse?: unknown;
-    args?: { intent?: { required?: unknown } };
+    args?: { intent?: { required?: unknown }; destination?: Record<string, unknown> };
   };
   assert.equal(typeof meta.description, 'string', 'description не строка');
   assert.equal(typeof meta.whenToUse, 'string', 'whenToUse не строка');
   assert.equal(meta.args?.intent?.required === true, true, 'args.intent.required не истинно');
+  assert.equal(typeof meta.args?.destination, 'object', 'args.destination не описан');
+  assert.equal(meta.args?.destination?.type, 'string', 'args.destination.type не string');
+  assert.equal('required' in (meta.args?.destination ?? {}), false, 'у args.destination нет умолчания в блоке — назначение вычисляет процесс');
+  assert.equal('default' in (meta.args?.destination ?? {}), false, 'умолчание destination — models/<последний сегмент project>, его вычисляет процесс');
+  // Умолчание назначения вычисляется в теле процесса из последнего сегмента project.
+  assert.equal(workflowText.includes('`models/${'), true, 'умолчание назначения не вычисляется');
 });
 
 test('самопроверка: проверяющие функции находят каждое нарушение', () => {
@@ -130,7 +199,6 @@ test('самопроверка: проверяющие функции наход
     ['обращение к git', 'const branch = git.branch();'],
     ['files.glob', 'const draftFiles = await files.glob(`${project}/proto/**/model.proto`);'],
     ['files.read', 'const text = await files.read(`${project}/buf.yaml`);'],
-    ['artifact.file', 'await artifact.file("draft", draftPath, { title: "Черновик" });'],
     ['прежняя константа TOOLS_CLI', 'const TOOLS_CLI = "src/data-model/tools/cli.ts";'],
     ['абсолютный путь', 'const cli = "/home/user/forge/cli.ts";'],
   ];
@@ -144,4 +212,19 @@ test('самопроверка: проверяющие функции наход
   // Чистая строка обращений не находит.
   assert.deepEqual(findForbidden('const check1 = await call("model_check", { project });'), []);
   assert.deepEqual(findAbsolutePaths('const bridge = ".zcode/workflows/forge-bridge.mjs";'), []);
+
+  // Карточка файла — по синтаксическому дереву: путь вне назначения найден, внутри — нет.
+  const cardOutside: [string, string][] = [
+    ['путь переменной материала', 'await artifact.file("draft", draftPath, { title: "Черновик" });'],
+    ['путь каталога проекта', 'await artifact.file("kit", `${project}/kit/README.md`, { title: "Инструкция" });'],
+    ['путь строки', 'await artifact.file("kit", ".zcode/workflows/forge-bridge.mjs", { title: "Мост" });'],
+    ['путь после другого текста', 'await artifact.file("kit", `kit/${destination}`, { title: "Инструкция" });'],
+    ['путь не задан', 'await artifact.file("kit");'],
+  ];
+  for (const [label, line] of cardOutside) {
+    assert.equal(fileCardsOutsideDestination(parseLine(line)).length, 1, `строка с ${label} не найдена проверяющей функцией`);
+  }
+  assert.deepEqual(fileCardsOutsideDestination(parseLine('await artifact.file("kit", `${destination}/kit/README.md`, { title: "…" });')), []);
+  assert.deepEqual(bridgeSubcommands(parseLine('const run = await runBridge(["deliver", JSON.stringify({ project, destination })]);')), ['deliver']);
+  assert.deepEqual(bridgeSubcommands(parseLine('const run = await runBridge(subcommand, [project]);')), []);
 });

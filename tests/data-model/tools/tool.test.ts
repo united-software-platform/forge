@@ -7,9 +7,9 @@ import { insideRoot, TOOL_NAMES, ToolResult } from '../../../src/data-model/tool
 
 const ROOT = '/work/forge';
 
-test('в перечне шестнадцать имён без повторов', () => {
-  assert.equal(TOOL_NAMES.length, 16);
-  assert.equal(new Set(TOOL_NAMES).size, 16);
+test('в перечне семнадцать имён без повторов', () => {
+  assert.equal(TOOL_NAMES.length, 17);
+  assert.equal(new Set(TOOL_NAMES).size, 17);
 });
 
 test('ok истинен только при коде 0', () => {

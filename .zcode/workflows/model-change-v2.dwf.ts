@@ -1,12 +1,14 @@
 /* zcode-workflow
 description: "Рабочий процесс изменения модели forge model-change-v2: от Намерения
-  до схемы в Проверочной базе данных — формирование черновика, три Сверки, Накат,
-  стоп-знаки, согласование; к forge обращается только инструментами MCP —
-  мостом-файлом .zcode/workflows/forge-bridge.mjs рядом со сценарием."
-whenToUse: "Когда нужно провести Изменение модели данных от Намерения до схемы в
-  Проверочной базе данных по шагам ADR docs/adr/model-change-workflow.md, не
+  до комплекта в проекте — формирование черновика, три Сверки, Накат,
+  стоп-знаки, согласование и доставка принятой Модели данных с комплектом
+  Данных наката в каталог назначения; к forge обращается только инструментами
+  MCP — мостом-файлом .zcode/workflows/forge-bridge.mjs рядом со сценарием."
+whenToUse: "Когда нужно провести Изменение модели данных от Намерения до готового
+  комплекта в проекте по шагам ADR docs/adr/model-change-workflow.md, не
   привязываясь к машине forge: процесс зовёт только инструменты MCP сервера
-  Инструментов forge и переносится копией двух файлов — сценария и моста."
+  Инструментов forge и переносится копией двух файлов — сценария и моста;
+  принятый запуск оставляет в каталоге назначения model/ и kit/."
 args:
   intent:
     type: string
@@ -14,8 +16,16 @@ args:
     required: true
   project:
     type: string
-    description: Каталог моделируемого проекта внутри workspace, относительный путь.
+    description: "Каталог моделируемого проекта внутри forge — путь от корня forge:
+      в нём хранятся черновик и Данные наката; в проект они доставляются после
+      принятия."
     default: .tmp/model-change
+  destination:
+    type: string
+    description: "Каталог доставки в рабочем каталоге запуска — относительный путь
+      без «..», не корень модуля buf: после принятия в нём появляются model/
+      (Модель данных) и kit/ (комплект Данных наката); по умолчанию
+      models/<последний сегмент project>."
   package:
     type: string
     description: Пакет proto для init новой модели; пусто — пакет выбирает Аналитик.
@@ -43,10 +53,10 @@ args:
     default: false
 */
 
-// Рабочий процесс изменения модели (model-change-v2) — от Намерения до схемы
-// в Проверочной базе данных, по шагам решения docs/adr/model-change-workflow.md.
-// К forge обращается только инструментами MCP сервера Инструментов — мостом,
-// файлом .zcode/workflows/forge-bridge.mjs рядом со сценарием: идёт к работающему
+// Рабочий процесс изменения модели (model-change-v2) — от Намерения до комплекта
+// в проекте, по шагам решения docs/adr/model-change-workflow.md. К forge
+// обращается только инструментами MCP сервера Инструментов — мостом, файлом
+// .zcode/workflows/forge-bridge.mjs рядом со сценарием: идёт к работающему
 // серверу по HTTP, токен — переменная окружения FORGE_MCP_HTTP_TOKEN. Процесс
 // переносится в другой проект ZCode копией двух файлов — сценария и моста.
 //
@@ -57,18 +67,24 @@ args:
 //   данных, Сверка 2, Накат, очистка) — Инструменты forge по MCP, детерминированные
 //   гейты; материал проекта (черновик и Данные наката) — инструментами чтения;
 // - стоп-знаки — субагенты-посредники: решение процесс получает от вызвавшего
-//   через эскалацию (инструмент субагента `escalate`), на третьем — от людей.
+//   через эскалацию (инструмент субагента `escalate`), на третьем — от людей;
+// - доставка принятого — мост командой deliver: читает Модель данных и комплект
+//   Данных наката по MCP, записывает их в каталог назначения рабочего каталога
+//   запуска (model/ и kit/) и сверяет суммы записанного с ответом сервера;
+//   процесс сверх того сверяет суммы с материалом стоп-знаков.
 //
 // Ограничения:
 // - сценарий git удалён: процесс не определяет ветку, не проверяет Модель на main
-//   и не показывает изменений рабочего дерева; ветка, коммит и слияние — дело
-//   оператора или системы, ведущей процесс;
+// и не показывает изменений рабочего дерева; ветка, коммит и слияние — дело
+// оператора или системы, ведущей процесс;
 // - один запуск на сервер Инструментов одновременно: база и префикс Проверочной
-//   базы данных общие;
+// базы данных общие;
 // - инструмент вызывается мостом — файлом .zcode/workflows/forge-bridge.mjs
 //   рядом со сценарием, относительным путём от рабочего каталога запуска:
 //   процесс не зависит от машины forge; при подключённом к сеансу сервере
 //   заменяется нативным инструментом MCP харнеса;
+// - каталог назначения процесс трогает только после принятия, и только внутри
+//   model/ и kit/: посторонние файлы там — отказ моста, исход «не доведено»;
 // - пауза пережила сеанс — запускайте заново, а не возобновляйте старый запуск:
 //   возобновление подставляет записанные результаты подготовки, Наката и Сверки 3,
 //   и решение окажется не на свежем результате;
@@ -133,6 +149,20 @@ interface Finding {
   severity: "low" | "medium" | "high";
 }
 
+/** Доставка — главному агенту: куда и что оказалось в проекте. */
+interface DeliveryState {
+  /** Каталог назначения — относительный путь в рабочем каталоге запуска. */
+  destination: string;
+  /** True — Модель данных и комплект Данных наката записаны и сверены; false — принятого комплекта в назначении нет. */
+  delivered: boolean;
+  /** Число файлов Модели данных в model/ каталога назначения. */
+  model: number;
+  /** Число файлов комплекта Данных наката в kit/ каталога назначения. */
+  kit: number;
+  /** Почему принятого комплекта в назначении нет; пусто, если он доставлен или до доставки запуск не дошёл. */
+  reason: string;
+}
+
 /** Итог запуска — главному агенту. */
 interface WorkflowReport {
   /** Две-три предложения: чем закончился запуск и почему. */
@@ -142,6 +172,7 @@ interface WorkflowReport {
   verified: string[];
   /** Что запуск не проверил и почему. */
   notCovered: string[];
+  delivery: DeliveryState;
 }
 
 function argText(name: string, fallback: string): string {
@@ -162,7 +193,7 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Подсказка к сбою запуска команды: у процесса ZCode другой PATH, чем у оболочки с профилем. */
+/** Подсказка к сбоям запуска команды: у процесса ZCode другой PATH, чем у оболочки с профилем. */
 function spawnHint(message: string): string {
   const commandMissing = message.includes("did not run to completion") && message.includes("ENOENT");
   return commandMissing
@@ -191,6 +222,15 @@ const database = argText("database", "forge_verification");
 const indexPrefix = argText("index_prefix", "forge_verification_");
 const maxAttempts = argCount("max_attempts", 3);
 const insecureTls = argFlag("insecure_tls");
+// Аргумент назначения — как задан: пустые сегменты и «.» убираются, «..» остаётся
+// и ловится проверкой аргументов.
+const destinationArg = argText("destination", "");
+const destinationSegments = destinationArg.split("/").filter((segment) => segment !== "" && segment !== ".");
+const destinationName = project.split("/").filter((segment) => segment !== "").pop() ?? "";
+const destination =
+  destinationSegments.length > 0
+    ? destinationSegments.join("/")
+    : `models/${destinationName === "" ? "model-change" : destinationName}`;
 
 const BRIDGE = ".zcode/workflows/forge-bridge.mjs";
 
@@ -201,20 +241,22 @@ interface ToolRun {
   stderr: string;
 }
 
+/** Единственная команда процесса — мост-файл рядом со сценарием: вызов
+ *  Инструмента или доставка. Незаданный предел можно только опустить:
+ *  сериализация аргументов превращает явный undefined в null, и фасад
+ *  отклоняет третий аргумент не того вида. */
+async function runBridge(argv: readonly string[], opts?: { timeoutMs?: number }): Promise<ToolRun> {
+  return world.run("node", [BRIDGE, ...argv], ...(opts === undefined ? [] : [opts]));
+}
+
 /** Вызов Инструмента по MCP мостом — файлом процесса: результат — как у командного
- *  гейта. Код 3 моста — отказ вызова: исключение завершает запуск «не доведено».
- *  Незаданный предел можно только опустить: сериализация аргументов превращает
- *  явный undefined в null, и фасад отклоняет третий аргумент не того вида. */
+ *  гейта. Код 3 моста — отказ вызова: исключение завершает запуск «не доведено». */
 async function call(
   tool: string,
   toolArgs: Record<string, string | boolean | readonly string[]>,
   opts?: { timeoutMs?: number },
 ): Promise<ToolRun> {
-  const run = await world.run(
-    "node",
-    [BRIDGE, "call", tool, JSON.stringify(toolArgs)],
-    ...(opts === undefined ? [] : [opts]),
-  );
+  const run = await runBridge(["call", tool, JSON.stringify(toolArgs)], opts);
   if (run.exitCode === 3) {
     throw new Error(`Инструмент ${tool} не вызван по MCP: ${tail(run.stderr, 2000)}`);
   }
@@ -238,6 +280,68 @@ async function readFiles(tool: "read_draft" | "read_apply_data"): Promise<Projec
   return payload.files;
 }
 
+/** Файл доставки из перечня моста: путь относительно каталога назначения с префиксом model/ или kit/. */
+interface DeliveryFile {
+  path: string;
+  source: "model" | "kit";
+  size: number;
+  sha256: string;
+}
+
+/** Доставка комплектом — как её завершил мост: доставлено с перечнем файлов или
+ *  не доставлено с кодом и причиной. */
+type DeliveryOutcome =
+  | { delivered: true; files: DeliveryFile[]; removed: string[] }
+  | { delivered: false; exitCode: number; reason: string };
+
+/** Доставка Модели данных и комплекта Данных наката мостом — командой deliver.
+ *  Код 0 — записано и сверено мостом с ответом сервера; любой другой код —
+ *  не доставлено, причина — в выводе моста. */
+async function deliver(): Promise<DeliveryOutcome> {
+  const run = await runBridge(["deliver", JSON.stringify({ project, destination })]);
+  if (run.exitCode !== 0) {
+    const cause = tail(`${run.stdout}\n${run.stderr}`, 2000);
+    return { delivered: false, exitCode: run.exitCode, reason: cause === "" ? "мост не назвал причину" : cause };
+  }
+  try {
+    const payload = JSON.parse(run.stdout) as { files?: DeliveryFile[]; removed?: string[] };
+    if (!Array.isArray(payload.files) || !Array.isArray(payload.removed)) {
+      throw new Error("перечень файлов не массив");
+    }
+    return { delivered: true, files: payload.files, removed: payload.removed };
+  } catch (error) {
+    return { delivered: false, exitCode: 0, reason: `мост завершился нулём, но не напечатал перечень доставленных файлов: ${errorMessage(error)}` };
+  }
+}
+
+/** Доставленное равно показанному: каждый файл из ответов read_draft и
+ *  read_apply_data на стоп-знаках доставлен с той же суммой — Сверка 3
+ *  сравнивает образы, а не байты. Файлы комплекта без показанной суммы —
+ *  инструкция, сценарий наката, манифест, драйвер — сверены только мостом.
+ *  Возвращаются расхождения строками. */
+function deliveryMismatches(
+  delivered: readonly DeliveryFile[],
+  draft: readonly ProjectFile[],
+  applyData: readonly ProjectFile[],
+): string[] {
+  const sums = new Map(delivered.map((file) => [file.path, file.sha256]));
+  const problems: string[] = [];
+  const check = (prefix: string, shown: readonly ProjectFile[], strip: string): void => {
+    for (const item of shown) {
+      const path = `${prefix}/${item.path.startsWith(strip) ? item.path.slice(strip.length) : item.path}`;
+      const sum = sums.get(path);
+      if (sum === undefined) {
+        problems.push(`показанный файл не доставлен: ${path}`);
+      } else if (sum !== item.sha256) {
+        problems.push(`сумма доставленного файла не равна показанной: ${path}`);
+      }
+    }
+  };
+  check("model", draft, "");
+  check("kit", applyData, "apply-data/");
+  return problems;
+}
+
 // Потолок проходов: доработки по решению человека попытки не считают.
 const ROUND_CAP = 12;
 // Потолок числа строк расхождений одной Сверки 3 в отчёте.
@@ -251,7 +355,26 @@ if (originalIntent === "") {
   setupProblems.push("не задано Намерение — передайте аргумент intent: что нужно получить от Модели данных.");
 }
 if (project === "" || project.startsWith("/") || project.split("/").includes("..")) {
-  setupProblems.push(`каталог проекта должен быть путём внутри workspace — получено: ${project}`);
+  setupProblems.push(`каталог проекта должен быть путём внутри forge — получено: ${project}`);
+}
+if (destinationArg.startsWith("/") || destinationSegments.includes("..")) {
+  setupProblems.push(
+    `каталог назначения должен быть относительным путём без «..» внутри рабочего каталога запуска — получено: ${destinationArg}`,
+  );
+}
+if (setupProblems.length === 0) {
+  // Назначение проверяется до всякой работы — командой inspect моста: доставка в
+  // корень модуля buf невозможна, а запуск в forge с проектом models/<имя> даёт
+  // умолчание назначения, равное самому проекту.
+  try {
+    const inspection = await runBridge(["inspect", destination]);
+    if (inspection.exitCode !== 0) {
+      setupProblems.push(`${tail(inspection.stderr, 2000)}\nЗадайте аргумент destination — другой каталог.`);
+    }
+  } catch (error) {
+    const failure = errorMessage(error);
+    setupProblems.push(`каталог назначения не проверен: ${failure}${spawnHint(failure)}`);
+  }
 }
 if (setupProblems.length > 0) {
   const blocked: WorkflowReport = {
@@ -259,6 +382,7 @@ if (setupProblems.length > 0) {
     findings: [],
     verified: [],
     notCovered: ["всё: запуск остановлен на разборе аргументов"],
+    delivery: { destination, delivered: false, model: 0, kit: 0, reason: "" },
   };
   await artifact.markdown("report", `# Запуск не начался\n\n${blocked.conclusion}\n`, {
     title: "Отчёт запуска",
@@ -460,7 +584,7 @@ function formationAsk(rework: string): string {
   const packageLine = packageName === "" ? "" : `Если модуля в проекте ещё нет — пакет для init: ${packageName}.\n`;
   return (
     `Сформируй черновик Модели данных по Намерению инструментами формирования по MCP — по контракту из твоего задания.\n` +
-    `Каталог моделируемого проекта в workspace: ${project}\n` +
+    `Каталог моделируемого проекта — путь от корня forge: ${project}\n` +
     `${packageLine}${state}\n` +
     `Намерение: ${intent}\n` +
     `Ход работы: 1) посмотри текущий черновик инструментом чтения read_draft с аргументом project: ${project} — ` +
@@ -488,6 +612,8 @@ let verifyPgLine: string = "Сверка 3 по цели postgresql в этом 
 let verifyOsLine: string = "Сверка 3 по цели opensearch в этом запуске не выполнялась.";
 // Проверочную базу данных тронули в этом запуске — очистка в конце обязательна.
 let verificationTouched: boolean = false;
+// Доставка: состояние к отчёту — до принятия каталог назначения процесс не трогает.
+let deliveryState: DeliveryState = { destination, delivered: false, model: 0, kit: 0, reason: "" };
 
 try {
   phase("Проверить условия запуска");
@@ -822,6 +948,7 @@ try {
           `2. Результат Сверки 3: ${verifyPgLine}; ${verifyOsLine}.\n` +
           `3. Данные наката — их вернул инструмент read_apply_data:\n${tail(applyDigest, 12000)}\nПеречисли их.\n` +
           `4. Черновик — прото вернул инструмент read_draft:\n${tail(draftDigest, 12000)}\n` +
+          `5. После принятия Модель данных и комплект Данных наката доставляются в каталог ${destination} рабочего каталога запуска: model/ и kit/.\n` +
           `Намерение: ${intent}\n` +
           `Решение принимают люди — Бизнес и Разработка: для принятия нужны оба, отказ любого — отклонено. ` +
           "Вызови инструмент `escalate`: в `context` положи пакет, в `question` задай один вопрос — как решила каждая из сторон: Бизнес и Разработка; " +
@@ -857,8 +984,74 @@ try {
             `Запустите снова.\npostgresql: ${tail(againPg.stdout, 2000)}\nopensearch: ${tail(againOs.stdout, 2000)}`;
           break;
         }
+
+        // Доставляется принятое: Модель данных и комплект Данных наката — мостом.
+        // Успех — только доставленный и свереный комплект.
+        phase("Доставить принятое Изменение модели в проект");
+        deliveryState = { destination, delivered: false, model: 0, kit: 0, reason: "доставка не завершилась — сбой сценария" };
+        const delivery = await deliver();
+        if (!delivery.delivered) {
+          const why = `код ${delivery.exitCode}: ${delivery.reason}`;
+          deliveryState = { destination, delivered: false, model: 0, kit: 0, reason: why };
+          note(attempt, "Доставка в проект", `не доставлено, код ${delivery.exitCode}`);
+          verifiedLatest("Доставка в проект", `мост deliver в ${destination}`, delivery.exitCode);
+          reason =
+            `Не доведено: Изменение модели принято, но Модель данных и комплект Данных наката не доставлены в ${destination} — ${why}\n` +
+            "Черновик и Данные наката остались в forge; устранив причину, запустите снова — принятие и доставка в одном запуске.";
+          break;
+        }
+
+        // Доставленное равно показанному: суммы сверяются с ответами инструментов
+        // чтения на стоп-знаках — иначе люди приняли изменение по другому материалу.
+        const mismatches = deliveryMismatches(delivery.files, draftListing, applyListing);
+        const inModel = delivery.files.filter((file) => file.source === "model").length;
+        const inKit = delivery.files.length - inModel;
+        deliveryState = { destination, delivered: mismatches.length === 0, model: inModel, kit: inKit, reason: "" };
+        verifiedLatest("Доставка в проект", `мост deliver в ${destination}`, 0);
+        note(
+          attempt,
+          "Доставка в проект",
+          `${count(["файл", "файла", "файлов"], delivery.files.length)} в ${destination}${mismatches.length === 0 ? "" : ", расхождение с показанным"}`,
+        );
+        if (mismatches.length > 0) {
+          deliveryState = { ...deliveryState, reason: "доставленное разошлось с материалом стоп-знаков" };
+          for (const what of mismatches) {
+            const finding: Finding = {
+              where: `Доставка в ${destination}, попытка ${attempt}`,
+              what,
+              evidence: "мост deliver: код 0; сверка сумм с ответами read_draft и read_apply_data",
+              status: "verified",
+              severity: "high",
+            };
+            findings.push(finding);
+            report(finding);
+          }
+          reason =
+            `Не доведено: Изменение модели принято, но доставленное в ${destination} разошлось с материалом стоп-знаков — люди приняли изменение по другому материалу.\n` +
+            `${mismatches.slice(0, FINDING_CAP).join("\n")}\nЗапустите снова.`;
+          break;
+        }
+
+        // Карточка инструкции комплекта — независимая от моста проверка, что файл
+        // есть в проекте: она читает рабочий каталог запуска.
+        let kitCardPublished = true;
+        try {
+          await artifact.file("kit", `${destination}/kit/README.md`, { title: "Комплект Данных наката — инструкция" });
+        } catch {
+          kitCardPublished = false;
+        }
+        if (!kitCardPublished) {
+          deliveryState = { ...deliveryState, delivered: false, reason: "карточка инструкции комплекта не опубликована" };
+          reason =
+            `Не доведено: Изменение модели принято и комплект записан в ${destination}, но карточка инструкции комплекта не опубликована — файла нет в каталоге назначения.`;
+          break;
+        }
+
+        notCovered.push("накат комплекта в настоящую базу данных — вне процесса: комплект проверен Накатом только в Проверочной базе данных");
         outcome = "accepted";
-        reason = `${verbatim}Коммит и слияние — вне процесса: их выполняет оператор или система, ведущая процесс.`;
+        reason =
+          `${verbatim}Модель данных и комплект Данных наката доставлены в ${destination}. ` +
+          "Коммит и слияние — вне процесса: их выполняет оператор или система, ведущая процесс.";
       } else if (anyRejected) {
         outcome = "rejected";
         reason = `${verbatim}Черновик остаётся как есть.`;
@@ -907,12 +1100,20 @@ const headline =
 const outcomeLine = outcome === "accepted" ? "принято" : outcome === "rejected" ? "отклонено" : "не доведено";
 const intentLine =
   intent === originalIntent ? originalIntent : `${intent}\n\nУточнено на стоп-знаке 1 в этом запуске. Исходное Намерение: ${originalIntent}`;
+// Доставка в отчёте — по её состоянию: доставлено и сверено, не дошло или не доставлено.
+const deliveryLine = deliveryState.delivered
+  ? `Модель данных и комплект Данных наката доставлены в ${destination} и сверены с ответом сервера и с материалом стоп-знаков: ` +
+    `model/ — ${count(["файл", "файла", "файлов"], deliveryState.model)}, kit/ — ${count(["файл", "файла", "файлов"], deliveryState.kit)}. ` +
+    "Карточка инструкции комплекта опубликована."
+  : deliveryState.reason === ""
+    ? `Каталог назначения ${destination} процесс не трогал: до доставки запуск не дошёл.`
+    : `Принятого комплекта в ${destination} нет — ${deliveryState.reason}.`;
 const reportLines: string[] = [
   `# ${headline}`,
   "",
   `Намерение: ${intentLine}`,
   "",
-  `Каталог проекта: ${project}. Попыток по гейту: использовано ${attempt} из ${maxAttempts}.`,
+  `Каталог проекта: ${project}. Каталог назначения: ${destination}. Попыток по гейту: использовано ${attempt} из ${maxAttempts}.`,
   "",
   reason,
   "",
@@ -928,6 +1129,10 @@ const reportLines: string[] = [
   "",
   verifyOsLine,
   "",
+  "## Доставка в проект",
+  "",
+  deliveryLine,
+  "",
   "## Что решило исход",
   "",
   ...verified.map((line) => `- ${line}`),
@@ -938,7 +1143,7 @@ const reportLines: string[] = [
 ];
 await artifact.markdown("report", reportLines.join("\n"), {
   title: "Отчёт запуска",
-  description: `Исход: ${outcomeLine}. Намерение доведено до схемы в Проверочной базе данных либо запуск остановлен раньше.`,
+  description: `Исход: ${outcomeLine}. Намерение доведено до схемы в Проверочной базе данных, а Модель данных и комплект Данных наката — до каталога назначения, либо запуск остановлен раньше.`,
   primary: true,
 });
 
@@ -947,5 +1152,6 @@ const result: WorkflowReport = {
   findings,
   verified,
   notCovered,
+  delivery: deliveryState,
 };
 return result;

@@ -66,6 +66,16 @@ test('инструмент чтения: код 0 и JSON-перечень фа�
   assert.equal(payload.files.some((file) => file.path === 'buf.yaml'), true);
 });
 
+test('read_apply_data_kit: код 0 и документ комплекта в stdout', async () => {
+  const result = await runCli(['call', 'read_apply_data_kit', JSON.stringify({ project: supportProject })]);
+  assert.equal(result.code, 0, result.stderr);
+  // Командный инструмент: мост печатает stdout команды как есть — документ комплекта.
+  const document = JSON.parse(result.stdout) as { files: { path: string; content?: string; contentBase64?: string }[] };
+  assert.equal(document.files.some((file) => file.path === 'manifest.json'), true, 'документ комплекта');
+  const jar = document.files.find((file) => file.path.startsWith('liquibase_libs/'));
+  assert.ok(jar !== undefined && typeof jar.contentBase64 === 'string' && jar.contentBase64.length > 1_000_000);
+});
+
 test('вызов с --http доходит до работающего сервера', async () => {
   const port = 19100 + Math.floor(Math.random() * 100);
   const token = 'call-bridge-token';

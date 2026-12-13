@@ -206,4 +206,12 @@ test('построители собирают команды таблицы до
 
   assert.deepEqual(parse('read_draft', { project: 'p' }), { kind: 'read-draft', project: 'p' });
   assert.deepEqual(parse('read_apply_data', { project: 'p' }), { kind: 'read-apply-data', project: 'p' });
+
+  // Задача 2.2 изменения model-change-delivery: комплект — удалённая форма экспорта документом.
+  assert.deepEqual(parse('read_apply_data_kit', { project: 'p' }), {
+    kind: 'command',
+    command: { script: 'src/data-model/apply/cli.ts', args: ['p', 'export', '--stdout'], timeoutMs: 120_000 },
+    insecureTls: false,
+    paths: ['p'],
+  });
 });
