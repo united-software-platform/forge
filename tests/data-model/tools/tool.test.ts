@@ -1,5 +1,6 @@
 // Задача 1.1: закрытый перечень имён инструментов, признак ok результата
-// и правило «путь внутри корня forge».
+// и правило «путь внутри корня forge». Пополнение model-versioning —
+// четыре имени Версионирования, двадцать одно имя.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -7,9 +8,9 @@ import { insideRoot, TOOL_NAMES, ToolResult } from '../../../src/data-model/tool
 
 const ROOT = '/work/forge';
 
-test('в перечне семнадцать имён без повторов', () => {
-  assert.equal(TOOL_NAMES.length, 17);
-  assert.equal(new Set(TOOL_NAMES).size, 17);
+test('в перечне двадцать одно имя без повторов', () => {
+  assert.equal(TOOL_NAMES.length, 21);
+  assert.equal(new Set(TOOL_NAMES).size, 21);
 });
 
 test('ok истинен только при коде 0', () => {

@@ -102,6 +102,24 @@ const EXAMPLES = [
     expect: 'Карта направлений: Моделирование данных (data-modeling) не зависит от Наката',
   },
   {
+    rule: 'Карта: Версионирование не зависит от Сверки',
+    file: 'src/data-model/versioning/application/example-map-versioning-verification.ts',
+    content: "import { x } from '../../verification/index.ts';\n",
+    expect: 'Карта направлений: Версионирование (versioning) не зависит',
+  },
+  {
+    rule: 'Карта: Версионирование импортирует публичный вход Наката — верный импорт',
+    file: 'src/data-model/versioning/application/example-map-versioning-apply.ts',
+    content: "import { x } from '../../apply/index.ts';\n",
+    valid: true,
+  },
+  {
+    rule: 'Карта: операция не импортирует Версионирование',
+    file: 'src/data-model/apply/application/example-map-apply-versioning.ts',
+    content: "import { x } from '../../versioning/index.ts';\n",
+    expect: 'не импортирует Версионирование',
+  },
+  {
     rule: 'Служебный код не зависит от корня и операций',
     file: 'src/data-model/shared/example-shared.ts',
     content: "import { x } from '../apply/index.ts';\n",
@@ -169,6 +187,7 @@ const STUBS = [
   'src/data-model/verification/index.ts',
   'src/data-model/data-modeling/index.ts',
   'src/data-model/tools/index.ts',
+  'src/data-model/versioning/index.ts',
   'src/data-model/domain/naming.ts',
 ];
 

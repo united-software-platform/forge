@@ -2,8 +2,8 @@
 // операции и служебный каталог внутри корня. Направление зависимостей между
 // слоями и операциями, запрет чужих внутренностей, инверсия зависимостей.
 // Спеки способности architecture-boundaries изменений context-boundaries,
-// subject-root-layout и work-order-mcp. Самопроверка правил — задачей mise
-// arch-lint; здесь только конфиг.
+// subject-root-layout, work-order-mcp и model-versioning. Самопроверка
+// правил — задачей mise arch-lint; здесь только конфиг.
 import { builtinModules } from 'node:module';
 import tsParser from '@typescript-eslint/parser';
 import boundariesPlugin from 'eslint-plugin-boundaries';
@@ -47,13 +47,13 @@ export default [
         // Служебный каталог внутри корня: src/data-model/shared, включая его index.ts.
         { type: 'shared-code', pattern: 'src/data-model/shared' },
         // Файл команды операции: src/data-model/<операция>/cli.ts.
-        { type: 'cli', pattern: 'src/data-model/{data-modeling,verification,apply,tools}/cli.ts', capture: ['operation'], mode: 'file' },
+        { type: 'cli', pattern: 'src/data-model/{data-modeling,verification,apply,tools,versioning}/cli.ts', capture: ['operation'], mode: 'file' },
         // Публичный вход операции: src/data-model/<операция>/index.ts.
-        { type: 'entry', pattern: 'src/data-model/{data-modeling,verification,apply,tools}/index.ts', capture: ['operation'], mode: 'file' },
+        { type: 'entry', pattern: 'src/data-model/{data-modeling,verification,apply,tools,versioning}/index.ts', capture: ['operation'], mode: 'file' },
         // Слои операции: src/data-model/<операция>/{domain,application,infrastructure}.
-        { type: 'domain', pattern: 'src/data-model/{data-modeling,verification,apply,tools}/domain', capture: ['operation'] },
-        { type: 'application', pattern: 'src/data-model/{data-modeling,verification,apply,tools}/application', capture: ['operation'] },
-        { type: 'infrastructure', pattern: 'src/data-model/{data-modeling,verification,apply,tools}/infrastructure', capture: ['operation'] },
+        { type: 'domain', pattern: 'src/data-model/{data-modeling,verification,apply,tools,versioning}/domain', capture: ['operation'] },
+        { type: 'application', pattern: 'src/data-model/{data-modeling,verification,apply,tools,versioning}/application', capture: ['operation'] },
+        { type: 'infrastructure', pattern: 'src/data-model/{data-modeling,verification,apply,tools,versioning}/infrastructure', capture: ['operation'] },
         // Публичный вход корня: src/data-model/index.ts.
         { type: 'root-entry', pattern: 'src/data-model/index.ts', mode: 'file' },
         // Слои корня: src/data-model/{domain,application,infrastructure}.
@@ -206,6 +206,25 @@ export default [
               message:
                 'Карта направлений: Моделирование данных (data-modeling) не зависит от Наката и Инструмента, найден импорт "{{to.element.captured.operation}}"',
             },
+            // Карта направлений: Версионирование зависит от Наката и Модели данных.
+            {
+              from: {
+                element: {
+                  type: ['domain', 'application', 'infrastructure', 'cli', 'entry'],
+                  captured: { operation: 'versioning' },
+                },
+              },
+              disallow: {
+                to: {
+                  element: {
+                    type: 'entry',
+                    captured: { operation: ['data-modeling', 'verification', 'tools'] },
+                  },
+                },
+              },
+              message:
+                'Карта направлений: Версионирование (versioning) не зависит от Моделирования данных, Сверки и Инструмента, найден импорт "{{to.element.captured.operation}}"',
+            },
             // Карта направлений: Инструмент не импортирует операции — он вызывает
             // их команды процессами.
             {
@@ -244,6 +263,25 @@ export default [
               },
               message:
                 'Карта направлений: операция "{{from.element.captured.operation}}" не импортирует Инструмент (tools)',
+            },
+            // Карта направлений: операции не импортируют Версионирование.
+            {
+              from: {
+                element: {
+                  type: ['domain', 'application', 'infrastructure', 'cli', 'entry'],
+                  captured: { operation: '!versioning' },
+                },
+              },
+              disallow: {
+                to: {
+                  element: {
+                    type: 'entry',
+                    captured: { operation: 'versioning' },
+                  },
+                },
+              },
+              message:
+                'Карта направлений: операция "{{from.element.captured.operation}}" не импортирует Версионирование (versioning)',
             },
             // Служебный код не импортирует корень и операции; обратное разрешено.
             {

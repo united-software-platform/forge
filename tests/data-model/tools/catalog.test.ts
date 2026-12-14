@@ -214,4 +214,50 @@ test('построители собирают команды таблицы до
     insecureTls: false,
     paths: ['p'],
   });
+
+  // Задача 5.1 изменения model-versioning: по инструменту на подкоманду
+  // процесса; пути save, publish и clean — под правилом корня.
+  assert.deepEqual(parse('model_versioning_open', { model: 'kwork' }), {
+    kind: 'command',
+    command: {
+      script: 'src/data-model/versioning/cli.ts',
+      args: ['open', '--model', 'kwork'],
+      timeoutMs: 120_000,
+    },
+    insecureTls: false,
+    paths: [],
+  });
+
+  assert.deepEqual(parse('model_versioning_save', { project: '.tmp/model-work/c-1' }), {
+    kind: 'command',
+    command: {
+      script: 'src/data-model/versioning/cli.ts',
+      args: ['save', '--work', '.tmp/model-work/c-1'],
+      timeoutMs: 120_000,
+    },
+    insecureTls: false,
+    paths: ['.tmp/model-work/c-1'],
+  });
+
+  assert.deepEqual(parse('model_versioning_publish', { project: '.tmp/model-work/c-1' }), {
+    kind: 'command',
+    command: {
+      script: 'src/data-model/versioning/cli.ts',
+      args: ['publish', '--work', '.tmp/model-work/c-1'],
+      timeoutMs: 600_000,
+    },
+    insecureTls: false,
+    paths: ['.tmp/model-work/c-1'],
+  });
+
+  assert.deepEqual(parse('model_versioning_clean', { project: '.tmp/model-work/c-1' }), {
+    kind: 'command',
+    command: {
+      script: 'src/data-model/versioning/cli.ts',
+      args: ['clean', '--work', '.tmp/model-work/c-1'],
+      timeoutMs: 120_000,
+    },
+    insecureTls: false,
+    paths: ['.tmp/model-work/c-1'],
+  });
 });

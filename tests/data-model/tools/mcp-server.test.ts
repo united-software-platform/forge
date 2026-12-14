@@ -1,7 +1,8 @@
 // Задача 3.1: сервер forge-tools через транспорт в памяти SDK — перечень
-// равен шестнадцати именам, неизвестный аргумент отклонён, форма результата
+// равен именам каталога, неизвестный аргумент отклонён, форма результата
 // у каждого вида инструментов, отказ без причины не отдаётся, значений
-// секретных переменных окружения в ответах нет.
+// секретных переменных окружения в ответах нет. Задача 5.2 изменения
+// model-versioning: инструменты Версионирования и секрет S3.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -25,7 +26,11 @@ interface ToolResponse {
 const forgeRoot = resolve(import.meta.dirname, '../../..');
 const supportProject = 'tests/support/project';
 
-const SECRETS = { POSTGRES_PASSWORD: 'секрет-pg', OPENSEARCH_ADMIN_PASSWORD: 'секрет-os' };
+const SECRETS = {
+  POSTGRES_PASSWORD: 'секрет-pg',
+  OPENSEARCH_ADMIN_PASSWORD: 'секрет-os',
+  FORGE_S3_SECRET_KEY: 'секрет-s3',
+};
 
 async function connect(): Promise<Client> {
   const invoke = new InvokeToolUseCase({
@@ -45,13 +50,37 @@ async function connect(): Promise<Client> {
   return client;
 }
 
-test('перечень инструментов — семнадцать имён каталога и ни одного сверх', async () => {
+test('перечень инструментов — двадцать одно имя каталога и ни одного сверх', async () => {
   const client = await connect();
   const listed = await client.listTools();
   assert.deepEqual(
     listed.tools.map((tool) => tool.name).sort(),
     [...TOOL_NAMES].sort(),
   );
+  await client.close();
+});
+
+test('инструмент model_versioning_import неизвестен — import и setup остаются командами', async () => {
+  const client = await connect();
+  const outcome = await client
+    .callTool({ name: 'model_versioning_import', arguments: { model: 'kwork', from: 'models/kwork' } })
+    .then(
+      (response) => ({ rejected: false, text: JSON.stringify(response) }),
+      (error: unknown) => ({ rejected: true, text: String(error) }),
+    );
+  assert.match(outcome.text, /model_versioning_import/i, 'отклонение называет инструмент');
+  await client.close();
+});
+
+test('model_versioning_save: путь рабочего каталога вне корня отклонён', async () => {
+  const client = await connect();
+  const response = (await client.callTool({
+    name: 'model_versioning_save',
+    arguments: { project: '../побег' },
+  })) as ToolResponse;
+  assert.equal(response.isError, true);
+  const reason = (response.content as { type: 'text'; text: string }[])[0].text;
+  assert.match(reason, /внутри корня forge/);
   await client.close();
 });
 
@@ -196,5 +225,39 @@ test('значений секретных переменных окружени�
   const dump = JSON.stringify({ listed, response });
   assert.equal(dump.includes('секрет-pg'), false);
   assert.equal(dump.includes('секрет-os'), false);
+  await client.close();
+});
+
+// Задача 5.2 изменения model-versioning: секрет S3 не попадает в ответы.
+test('значения ключей доступа S3 в ответах нет', async () => {
+  const client = await connect();
+  const listed = await client.listTools();
+  const response = (await client.callTool({
+    name: 'model_versioning_open',
+    arguments: { model: 'kwork' },
+  })) as ToolResponse;
+  const dump = JSON.stringify({ listed, response });
+  assert.equal(dump.includes('секрет-s3'), false);
+  await client.close();
+});
+
+// Задача 5.2: сквозной вызов Версионирования — сервер запускает настоящую
+// команду open; без ключей S3 команда не начинается, код 2 — в stderr.
+test('model_versioning_open: настоящая команда без ключей S3 — код 2 в результате', async () => {
+  const client = await connect();
+  const response = (await client.callTool({
+    name: 'model_versioning_open',
+    arguments: { model: 'kwork' },
+  })) as ToolResponse;
+  assert.equal(response.isError === true, false, 'не ошибка инструмента');
+  const payload = response.structuredContent as {
+    command: string;
+    exitCode: number;
+    stdout: string;
+    stderr: string;
+  };
+  assert.match(payload.command, /versioning\/cli\.ts open --model kwork/);
+  assert.equal(payload.exitCode, 2, `stdout: ${payload.stdout}`);
+  assert.match(payload.stderr, /FORGE_S3_ACCESS_KEY не задана/);
   await client.close();
 });

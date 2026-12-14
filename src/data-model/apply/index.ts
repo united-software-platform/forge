@@ -6,10 +6,12 @@
 
 import { resolve } from 'node:path';
 import { ExportApplyDataKitUseCase } from './application/export-apply-data-kit-use-case.ts';
-import type { ApplyRehearsal, RunOutput } from './application/contracts.ts';
+import type { ExportApplyDataKitOutput } from './application/export-apply-data-kit-use-case.ts';
+import type { ApplyRehearsal, KitFile, RunOutput } from './application/contracts.ts';
 import { VerificationDatabaseName, VerificationIndexPrefix } from './domain/verification-database.ts';
 import { DirectoryLayoutSource } from './infrastructure/kit/source.ts';
 import { DirectoryKitWriter } from './infrastructure/kit/writer.ts';
+import { MemoryKitWriter } from './infrastructure/kit/memory-writer.ts';
 import { readServiceEnvironment } from './infrastructure/verification-database/environment.ts';
 import { PostgresqlAdminVerificationDatabase } from './infrastructure/verification-database/postgresql-admin.ts';
 import { OpensearchVerificationIndices } from './infrastructure/verification-database/opensearch-indices.ts';
@@ -64,6 +66,27 @@ export function createApplyDataKitExport(options: {
     layoutSource: new DirectoryLayoutSource(options),
     kitWriter: new DirectoryKitWriter(options.destDir),
   });
+}
+
+/** Сборка комплекта в память — для операции «Версионирование»: та же
+ *  проверка полноты Данных наката и та же сборка, файлы остаются в памяти,
+ *  на диск ничего не пишется. */
+export function createApplyDataKitMemoryExport(options: {
+  readonly resultDir: string;
+  readonly liquibaseLibsDir: string;
+}): {
+  assemble(input: { readonly origin: string }): Promise<ExportApplyDataKitOutput>;
+  files(): readonly KitFile[];
+} {
+  const writer = new MemoryKitWriter();
+  const useCase = new ExportApplyDataKitUseCase({
+    layoutSource: new DirectoryLayoutSource(options),
+    kitWriter: writer,
+  });
+  return {
+    assemble: (input) => useCase.execute(input),
+    files: () => writer.files,
+  };
 }
 
 /** Сборка репетиции применения над механизмами «Наката»: проверки без

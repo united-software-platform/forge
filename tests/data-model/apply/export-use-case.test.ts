@@ -9,12 +9,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, readdir } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ExportApplyDataKitUseCase } from '../../../src/data-model/apply/application/export-apply-data-kit-use-case.ts';
 import type { ApplyDataLayoutSource, KitFile } from '../../../src/data-model/apply/application/contracts.ts';
 import { DirectoryKitWriter } from '../../../src/data-model/apply/infrastructure/kit/writer.ts';
+import { createApplyDataKitExport, createApplyDataKitMemoryExport } from '../../../src/data-model/apply/index.ts';
 import { EnvironmentError } from '../../../src/data-model/shared/index.ts';
 
 const BINARY_BYTES = Uint8Array.from(Array.from({ length: 256 }, (_, i) => i));
@@ -144,4 +145,53 @@ test('пакеты драйвера не подготовлены — ошибк
   });
 
   await assert.rejects(useCase.execute({ origin: 'x' }), /liquibase_libs.*model-apply-data-setup/s);
+});
+
+// Задача 4.1 (model-versioning): фабрика сборки комплекта в память —
+// тот же комплект, что писатель в каталог: перечень, размеры, суммы и байты.
+test('комплект в памяти равен комплекту в каталоге', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'forge-kit-memory-'));
+  try {
+    const project = join(root, 'проект');
+    const libs = join(root, 'liquibase_libs');
+    await mkdir(join(project, 'apply-data/changelogs/objects/types'), { recursive: true });
+    await mkdir(join(project, 'apply-data/opensearch'), { recursive: true });
+    await mkdir(libs, { recursive: true });
+    await writeFile(join(project, 'apply-data/changelogs/root-changelog.xml'), '<databaseChangeLog/>');
+    await writeFile(join(project, 'apply-data/opensearch/order.json'), '{"properties":{}}');
+    await writeFile(join(libs, 'postgresql-42.7.14.jar'), 'jar-bytes');
+
+    const dest = await mkdtemp(join(tmpdir(), 'forge-kit-dest-'));
+    try {
+      const directoryExport = createApplyDataKitExport({ resultDir: project, liquibaseLibsDir: libs, destDir: dest });
+      const directoryOutput = await directoryExport.execute({ origin: 'models/kwork/versions/1' });
+      assert.equal(directoryOutput.status, 'written');
+
+      const memoryExport = createApplyDataKitMemoryExport({ resultDir: project, liquibaseLibsDir: libs });
+      const memoryOutput = await memoryExport.assemble({ origin: 'models/kwork/versions/1' });
+      assert.equal(memoryOutput.status, 'written');
+
+      const memoryFiles = [...memoryExport.files()].sort((a, b) => a.path.localeCompare(b.path));
+      const directoryFiles = (await readdir(dest, { recursive: true, withFileTypes: true }))
+        .filter((entry) => entry.isFile())
+        .map((entry) => join(entry.parentPath, entry.name))
+        .map((absolute) => ({ absolute, relative: absolute.slice(dest.length + 1) }))
+        .sort((a, b) => a.relative.localeCompare(b.relative));
+
+      assert.deepEqual(
+        memoryFiles.map((file) => file.path),
+        directoryFiles.map((file) => file.relative),
+        'перечни файлов равны',
+      );
+      for (const file of memoryFiles) {
+        const onDisk = await readFile(join(dest, file.path));
+        assert.ok(onDisk.equals(file.bytes), `байты равны: ${file.path}`);
+        assert.equal(file.bytes.length, onDisk.length, `размеры равны: ${file.path}`);
+      }
+    } finally {
+      await rm(dest, { recursive: true, force: true });
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

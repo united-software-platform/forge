@@ -13,6 +13,7 @@ import type { ToolName } from '../domain/tool.ts';
 const FORMATION_CLI = 'src/data-model/data-modeling/cli.ts';
 const APPLY_CLI = 'src/data-model/apply/cli.ts';
 const VERIFICATION_CLI = 'src/data-model/verification/cli.ts';
+const VERSIONING_CLI = 'src/data-model/versioning/cli.ts';
 
 const SHORT_TIMEOUT_MS = 120_000;
 const LIQUIBASE_TIMEOUT_MS = 600_000;
@@ -222,6 +223,50 @@ export const TOOL_CATALOG: readonly CatalogDefinition[] = [
         paths: [value.project],
       });
     },
+  ),
+  define(
+    'model_versioning_open',
+    'Открыть Изменение модели',
+    'Создаёт рабочий каталог запуска в S3-хранилище версий: у модели есть Версия модели — скачивает её модуль в каталог. Возвращает код возврата команды Версионирования и строку результата — путь рабочего каталога, идентификатор Изменения модели и вид: новое или изменённое.',
+    z.strictObject({ model: z.string() }),
+    (value: { model: string }) =>
+      command(VERSIONING_CLI, ['open', '--model', value.model], SHORT_TIMEOUT_MS, {
+        insecureTls: false,
+        paths: [],
+      }),
+  ),
+  define(
+    'model_versioning_save',
+    'Записать черновик',
+    'Записывает модуль модели и Данные наката рабочего каталога запуска в область Изменения модели в S3. Возвращает код возврата команды Версионирования и строку результата.',
+    z.strictObject({ project: z.string() }),
+    (value: { project: string }) =>
+      command(VERSIONING_CLI, ['save', '--work', value.project], SHORT_TIMEOUT_MS, {
+        insecureTls: false,
+        paths: [value.project],
+      }),
+  ),
+  define(
+    'model_versioning_publish',
+    'Опубликовать Версию модели',
+    'Публикует принятый материал рабочего каталога запуска как новую Версию модели с комплектом Данных наката в S3. Возвращает код возврата и строку результата — модель, номер Версии модели и ссылку.',
+    z.strictObject({ project: z.string() }),
+    (value: { project: string }) =>
+      command(VERSIONING_CLI, ['publish', '--work', value.project], LIQUIBASE_TIMEOUT_MS, {
+        insecureTls: false,
+        paths: [value.project],
+      }),
+  ),
+  define(
+    'model_versioning_clean',
+    'Убрать рабочий каталог запуска',
+    'Удаляет рабочий каталог запуска, не трогая S3. Возвращает код возврата и строку результата команды Версионирования.',
+    z.strictObject({ project: z.string() }),
+    (value: { project: string }) =>
+      command(VERSIONING_CLI, ['clean', '--work', value.project], SHORT_TIMEOUT_MS, {
+        insecureTls: false,
+        paths: [value.project],
+      }),
   ),
   define(
     'verification_database_ping',

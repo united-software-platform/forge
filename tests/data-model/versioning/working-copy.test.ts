@@ -1,0 +1,134 @@
+// Задача 3.2: рабочие каталоги запуска — создание с записью
+// .forge-work.json, скачивание файлов базовой версии в корень, отметка
+// публикации, удаление; каталог игнорируется git.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import {
+  DirectoryWorkingCopies,
+  DirectoryWorkingFilesSource,
+} from '../../../src/data-model/versioning/infrastructure/working-copies.ts';
+
+async function makeRoot(): Promise<{ readonly forgeRoot: string; readonly cleanup: () => Promise<void> }> {
+  const dir = await mkdtemp(join(tmpdir(), 'forge-work-'));
+  return { forgeRoot: dir, cleanup: () => import('node:fs/promises').then((fs) => fs.rm(dir, { recursive: true, force: true })) };
+}
+
+test('создание: запись рабочего каталога и путь относительно корня', async () => {
+  const { forgeRoot, cleanup } = await makeRoot();
+  try {
+    const copies = new DirectoryWorkingCopies({ forgeRoot });
+    const { workDir } = await copies.create({ model: 'kwork', changeId: 'c-1', baseVersion: 3 });
+
+    assert.equal(workDir, '.tmp/model-work/c-1');
+    const record = await copies.record(workDir);
+    assert.deepEqual(record, { model: 'kwork', changeId: 'c-1', baseVersion: 3 });
+
+    await copies.markPublished(workDir, 4, 'a'.repeat(64));
+    assert.deepEqual(await copies.record(workDir), {
+      model: 'kwork',
+      changeId: 'c-1',
+      baseVersion: 3,
+      publishedVersion: 4,
+      publishedSha256: 'a'.repeat(64),
+    });
+  } finally {
+    await cleanup();
+  }
+});
+
+test('запись файлов базовой версии — в корень рабочего каталога', async () => {
+  const { forgeRoot, cleanup } = await makeRoot();
+  try {
+    const copies = new DirectoryWorkingCopies({ forgeRoot });
+    const { workDir } = await copies.create({ model: 'kwork', changeId: 'c-2' });
+
+    await copies.writeFiles(workDir, [
+      { path: 'buf.yaml', bytes: new TextEncoder().encode('modules:') },
+      { path: 'proto/shop/model.proto', bytes: new TextEncoder().encode('syntax') },
+    ]);
+
+    assert.equal(await readFile(join(forgeRoot, workDir, 'buf.yaml'), 'utf8'), 'modules:');
+    assert.equal(await readFile(join(forgeRoot, workDir, 'proto/shop/model.proto'), 'utf8'), 'syntax');
+  } finally {
+    await cleanup();
+  }
+});
+
+test('путь файла с выходом за рабочий каталог — ошибка', async () => {
+  const { forgeRoot, cleanup } = await makeRoot();
+  try {
+    const copies = new DirectoryWorkingCopies({ forgeRoot });
+    const { workDir } = await copies.create({ model: 'kwork', changeId: 'c-3' });
+    await assert.rejects(
+      () => copies.writeFiles(workDir, [{ path: '../побег', bytes: new Uint8Array(0) }]),
+      /выходит за рабочий каталог/,
+    );
+  } finally {
+    await cleanup();
+  }
+});
+
+test('удаление убирает рабочий каталог; записи больше нет', async () => {
+  const { forgeRoot, cleanup } = await makeRoot();
+  try {
+    const copies = new DirectoryWorkingCopies({ forgeRoot });
+    const { workDir } = await copies.create({ model: 'kwork', changeId: 'c-4' });
+    await copies.remove(workDir);
+    assert.equal(await copies.record(workDir), null);
+  } finally {
+    await cleanup();
+  }
+});
+
+test('источник файлов: модуль модели и apply-data с путями относительно каталога', async () => {
+  const { forgeRoot, cleanup } = await makeRoot();
+  try {
+    const copies = new DirectoryWorkingCopies({ forgeRoot });
+    const source = new DirectoryWorkingFilesSource({ forgeRoot });
+    const { workDir } = await copies.create({ model: 'kwork', changeId: 'c-5' });
+    await copies.writeFiles(workDir, [
+      { path: 'buf.yaml', bytes: new Uint8Array(1) },
+      { path: 'forge.yaml', bytes: new Uint8Array(1) },
+      { path: '.forge-work.json', bytes: new Uint8Array(1) },
+      { path: 'proto/kwork/model.proto', bytes: new Uint8Array(1) },
+      { path: 'vendor/google/type/date.proto', bytes: new Uint8Array(1) },
+      { path: 'apply-data/changelogs/root-changelog.xml', bytes: new Uint8Array(1) },
+      { path: 'apply-data/opensearch/customer.json', bytes: new Uint8Array(1) },
+    ]);
+
+    const moduleFiles = await source.moduleModelFiles(workDir);
+    assert.deepEqual(
+      moduleFiles.map((file) => file.path),
+      ['buf.yaml', 'forge.yaml', 'proto/kwork/model.proto', 'vendor/google/type/date.proto'],
+    );
+
+    const applyData = await source.applyDataFiles(workDir);
+    assert.deepEqual(
+      applyData.map((file) => file.path),
+      ['apply-data/changelogs/root-changelog.xml', 'apply-data/opensearch/customer.json'],
+    );
+  } finally {
+    await cleanup();
+  }
+});
+
+test('рабочий каталог в корне forge игнорируется git', () => {
+  // .tmp/ уже в .gitignore корня forge — проверка на месте: путь рабочего
+  // каталога внутри .tmp/ называется игнорируемым.
+  const forgeRoot = resolve(import.meta.dirname, '../../../..');
+  const workDir = join(forgeRoot, '.tmp/model-work/probe-git');
+  const check = (path: string): boolean => {
+    try {
+      execFileSync('git', ['-C', forgeRoot, 'check-ignore', '--quiet', path]);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  assert.equal(check(workDir), true, `${workDir} должен быть в .gitignore через .tmp/`);
+});

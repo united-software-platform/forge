@@ -87,6 +87,26 @@ run = "node src/data-model/verification/cli.ts"
 description = "Проверить сверку Модели из базы данных: tsc --noEmit, node --test, затем доказательство «рабочая» на службах окружения PostgreSQL и OpenSearch (env-up)"
 run = "npx tsc --noEmit && node --test tests/data-model/verification/ && node tests/data-model/verification/working-check.ts"
 
+# Операция «Версионирование» — ключи доступа к S3: переменные FORGE_S3_*;
+# для локального MinIO общего набора — откат на ключи администратора
+# MINIO_ROOT_* из окружения workspace, когда FORGE_S3_* не заданы.
+
+[tasks.model-versioning]
+description = "Операция «Версионирование» — хранение Модели данных в S3: node src/data-model/versioning/cli.ts; аргументы после -- (open|save|publish|clean|import|setup), например: mise run model-versioning -- open --model kwork"
+run = "FORGE_S3_ACCESS_KEY=\"${FORGE_S3_ACCESS_KEY:-$MINIO_ROOT_USER}\" FORGE_S3_SECRET_KEY=\"${FORGE_S3_SECRET_KEY:-$MINIO_ROOT_PASSWORD}\" node src/data-model/versioning/cli.ts"
+
+[tasks.model-versioning-setup]
+description = "Подготовить бакет S3 для Модели данных: создать, если нет (идемпотентно)"
+run = "FORGE_S3_ACCESS_KEY=\"${FORGE_S3_ACCESS_KEY:-$MINIO_ROOT_USER}\" FORGE_S3_SECRET_KEY=\"${FORGE_S3_SECRET_KEY:-$MINIO_ROOT_PASSWORD}\" node src/data-model/versioning/cli.ts setup"
+
+[tasks.model-versioning-import]
+description = "Импортировать модель рабочего дерева в S3 как Версию модели 1: mise run model-versioning-import -- --model <имя> --from <каталог>, например --model kwork --from models/kwork"
+run = "FORGE_S3_ACCESS_KEY=\"${FORGE_S3_ACCESS_KEY:-$MINIO_ROOT_USER}\" FORGE_S3_SECRET_KEY=\"${FORGE_S3_SECRET_KEY:-$MINIO_ROOT_PASSWORD}\" node src/data-model/versioning/cli.ts import"
+
+[tasks.model-versioning-check]
+description = "Проверить операцию «Версионирование»: tsc --noEmit, node --test, затем доказательство «рабочая» на MinIO окружения (env-up) — бакет, учебная модель, черновик, публикация, скачивание по манифесту, повторное открытие, уборка"
+run = "export FORGE_S3_ACCESS_KEY=\"${FORGE_S3_ACCESS_KEY:-$MINIO_ROOT_USER}\" FORGE_S3_SECRET_KEY=\"${FORGE_S3_SECRET_KEY:-$MINIO_ROOT_PASSWORD}\"; npx tsc --noEmit && node --test tests/data-model/versioning/ && node tests/data-model/versioning/working-check.ts"
+
 [tasks.tools-mcp]
 description = "Запустить MCP-сервер Инструментов на stdio: node src/data-model/tools/cli.ts serve; сервер запускается сам MCP-клиентом — отдельной настройки не нужно"
 run = "node src/data-model/tools/cli.ts serve"
