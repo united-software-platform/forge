@@ -1,24 +1,26 @@
-// Задача 1.2 изменения model-change-v2-bridge: контракт текста моста Рабочего
-// процесса. Умолчание адреса и имя переменной токена равны константам сетевого
-// транспорта сервера; мост импортирует только встроенные модули node:, без
-// require и динамического импорта; в тексте нет абсолютных путей и обращений
-// к src/data-model. Самопроверка — на строках с import, абсолютным путём и
-// src/data-model проверяющие функции находят нарушение.
+// Задача 1.1 изменения model-change-s3: копия подписи SigV4 в мосту
+// воспроизводит вектор get-vanilla из набора тестов подписи AWS — мост не
+// импортирует код forge, обе копии подписи проверяются одним вектором.
+// Заголовки запросов к S3 макет сверяет с подписью операции «Версионирование».
 //
-// Задача 1.3: поведение моста. Паритет с мостом сервера на одноразовом сервере
-// (свободный порт, тестовый токен) — равенство кода, stdout и stderr на семи
-// вызовах; собственные отказы кодом 3 с причиной; копия файла моста в другом
-// каталоге даёт тот же результат; макет сервера с выводом 2 МиБ — вывод доходит
-// целиком. Ни один тест не обращается к порту сервера по умолчанию и к рабочему
-// токену.
+// Задача 1.2: подкоманда deliver читает опубликованную Версию модели из S3 по
+// ссылке — манифест версии сверяется со ссылкой, комплект доставляется
+// байт-в-байт; к серверу MCP доставка не обращается. Отказы: ключи не заданы,
+// доступ не выдан, S3 недоступен — код 3; сумма манифеста разошлась со
+// ссылкой, версия не опубликована, неполный комплект, посторонние файлы —
+// код 4. Ключи доступа S3 в тестах — тестовые, не секреты окружения.
 //
-// Задача 3.2 изменения model-change-delivery: подкоманда deliver. На макете
-// сервера — полный набор, неверная сумма, неполный комплект, путь набора через
-// файл, откат после неудачной записи, отказ команды сервера; на одноразовом
-// сервере — доставка учебного проекта (kit/ байт-в-байт равен комплекту
-// export --dest), повторная доставка, посторонние файлы в назначении, проект
-// без Данных наката, отказы вызова; подкоманда inspect — осмотр назначения без
-// обращения к серверу.
+// Задача 1.3: контракт текста моста. Умолчание адреса и имя переменной токена
+// равны константам сетевого транспорта сервера; переменные S3 и умолчания —
+// те же, что у операции «Версионирование»; мост импортирует только встроенные
+// модули node:, без require и динамического импорта; в тексте нет абсолютных
+// путей и обращений к src/data-model. Ни один тест не обращается к порту
+// сервера по умолчанию и к рабочему токену.
+//
+// Прежние проверки сохранены: паритет с мостом сервера на одноразовом сервере
+// — равенство кода, stdout и stderr; собственные отказы кодом 3; копия файла
+// моста в другом каталоге даёт тот же результат; макет с выводом 2 МиБ;
+// осмотр назначения подкомандой inspect — без обращения к серверу.
 
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -29,11 +31,13 @@ import { readFile, readdir, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   HTTP_DEFAULT_ADDRESS,
   HTTP_TOKEN_VARIABLE,
 } from '../../../src/data-model/tools/infrastructure/mcp/serve.ts';
 import { TOOL_NAMES } from '../../../src/data-model/tools/domain/tool.ts';
+import { signS3Request } from '../../../src/data-model/versioning/infrastructure/s3-signature.ts';
 
 const bridgePath = join(import.meta.dirname, '../../../.zcode/workflows/forge-bridge.mjs');
 const bridgeText = readFileSync(bridgePath, 'utf8');
@@ -41,8 +45,15 @@ const cli = join(import.meta.dirname, '../../../src/data-model/tools/cli.ts');
 const applyCli = join(import.meta.dirname, '../../../src/data-model/apply/cli.ts');
 const forgeRoot = join(import.meta.dirname, '../../..');
 
-/** Путь учебного проекта относительно корня forge — мост передаёт его серверу. */
+/** Путь учебного проекта относительно корня forge — источник модуля модели. */
 const supportProject = 'tests/support/project';
+
+/** Ключи доступа S3 в тестах моста — тестовые, не секреты окружения. */
+const S3_ACCESS_KEY = 'bridge-test-access-key';
+const S3_SECRET_KEY = 'bridge-test-secret-key';
+
+/** Сумма пустого тела — подпись GET-запросов к S3. */
+const EMPTY_SHA256 = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 
 interface RunResult {
   code: number | null;
@@ -96,15 +107,17 @@ function isBuiltin(specifier: string): boolean {
   return /^node:[a-z/-]+$/.test(specifier);
 }
 
-/** Имена инструментов, которые мост передаёт серверу в вызове invoke. */
-function invokedTools(text: string): string[] {
-  return [...text.matchAll(/\binvoke\('([a-z_]+)'/g)].map((match) => match[1]);
-}
-
-/** Абсолютный путь — строковый литерал, начинающийся с косой черты. */
+/** Абсолютный путь — строковый литерал, начинающийся с косой черты; шаблон
+ *  с подстановкой ${…} — вычисляемый путь, не литеральный адрес машины. */
 function findAbsolutePaths(text: string): string[] {
-  const matches = text.match(/(['"`])\/[^\s'"`]/g);
-  return matches === null ? [] : [...matches];
+  const violations: string[] = [];
+  for (const match of text.matchAll(/(['"`])\/[^\s'"`]+/g)) {
+    if (match[1] === '`' && match[0].includes('${')) {
+      continue;
+    }
+    violations.push(match[0]);
+  }
+  return violations;
 }
 
 /** Обращение к дереву исходников forge. */
@@ -112,12 +125,33 @@ function findForgeTree(text: string): string[] {
   return text.includes('src/data-model') ? ['src/data-model'] : [];
 }
 
+// --- Контракт текста моста: задача 1.3 ------------------------------------------
+
 test('умолчание адреса моста равно HTTP_DEFAULT_ADDRESS сервера', () => {
   assert.equal(bridgeText.includes(`'${HTTP_DEFAULT_ADDRESS}'`), true);
 });
 
 test('имя переменной токена равно HTTP_TOKEN_VARIABLE сервера', () => {
   assert.equal(bridgeText.includes(`'${HTTP_TOKEN_VARIABLE}'`), true);
+});
+
+test('переменные S3 моста — те же имена, что у операции «Версионирование»', () => {
+  for (const name of [
+    'FORGE_S3_ENDPOINT',
+    'FORGE_S3_BUCKET',
+    'FORGE_S3_REGION',
+    'FORGE_S3_ACCESS_KEY',
+    'FORGE_S3_SECRET_KEY',
+  ]) {
+    assert.equal(bridgeText.includes(`'${name}'`), true, name);
+  }
+});
+
+test('умолчания S3 моста — адрес из MINIO_PORT, бакет forge, регион us-east-1', () => {
+  assert.equal(bridgeText.includes("process.env.MINIO_PORT ?? '9000'"), true);
+  assert.equal(bridgeText.includes('http://127.0.0.1:${process.env.MINIO_PORT'), true);
+  assert.equal(bridgeText.includes("'forge'"), true);
+  assert.equal(bridgeText.includes("'us-east-1'"), true);
 });
 
 test('мост импортирует только встроенные модули node:, без require и динамического импорта', () => {
@@ -128,9 +162,15 @@ test('мост импортирует только встроенные моду
   assert.equal(requires, 0, 'require запрещён');
 });
 
-test('инструменты, которые вызывает мост, входят в перечень сервера', () => {
-  const names = invokedTools(bridgeText);
-  assert.ok(names.includes('read_apply_data_kit'), 'доставка читает комплект');
+test('инструменты чтения моста входят в перечень сервера; комплект по MCP не читается', () => {
+  assert.equal(bridgeText.includes('read_apply_data_kit'), false, 'доставка не читает комплект вызовом Инструмента');
+  const set = bridgeText.match(/READ_TOOLS = new Set\(\[([^\]]*)\]\)/);
+  assert.notEqual(set, null, 'в мосту есть перечень инструментов чтения');
+  const names = (set?.[1] ?? '')
+    .split(',')
+    .map((name) => name.trim().replace(/^'|'$/g, ''))
+    .filter((name) => name !== '');
+  assert.deepEqual(names, ['read_draft', 'read_apply_data']);
   assert.deepEqual(names.filter((name) => !TOOL_NAMES.includes(name as (typeof TOOL_NAMES)[number])), []);
 });
 
@@ -150,6 +190,7 @@ test('самопроверка: проверяющие функции наход
     ['динамический импорт', "const fs = await import('node:fs');"],
     ['абсолютный путь в одинарных кавычках', "const cli = '/home/user/forge/cli.ts';"],
     ['абсолютный путь в двойных кавычках', 'const bridge = "/usr/local/bin/forge-bridge.mjs";'],
+    ['абсолютный путь в шаблоне без подстановки', 'const path = `/usr/local/bin/forge-bridge.mjs`;'],
     ['обращение к дереву forge', 'run("src/data-model/tools/cli.ts", ["call"]);'],
   ];
   for (const [label, line] of violating) {
@@ -173,8 +214,80 @@ test('самопроверка: проверяющие функции наход
     requires: 0,
   });
   assert.deepEqual(findAbsolutePaths("const base = 'http://' + address;"), []);
+  assert.deepEqual(findAbsolutePaths('const path = `/${bucket}/${key}`;'), [], 'вычисляемый шаблон — не литеральный адрес');
   assert.deepEqual(findForgeTree('call("model_check", { project });'), []);
 });
+
+// --- Копия подписи SigV4: задача 1.1 — вектор из набора AWS ---------------------
+
+/** Копия моста как модуль — запуска подкоманды не происходит: тест прогоняет
+ *  вектор подписи AWS через вторую копию подписи. */
+interface BridgeSignatureCopy {
+  amzTimestamp(date: Date): string;
+  signSigV4(input: {
+    method: string;
+    path: string;
+    headers: Record<string, string>;
+    payload: Uint8Array;
+    amzDate: string;
+    accessKey: string;
+    secretKey: string;
+    region: string;
+    service: string;
+  }): Record<string, string>;
+}
+
+async function importBridge(): Promise<BridgeSignatureCopy> {
+  const copy = await import(pathToFileURL(bridgePath).href);
+  return copy as unknown as BridgeSignatureCopy;
+}
+
+/** Вектор get-vanilla набора тестов подписи AWS: тот же вектор, что у
+ *  операции «Версионирование», — обе копии подписи проверяются одним. */
+const VECTOR = {
+  credentials: {
+    accessKey: 'AKIDEXAMPLE',
+    // Секрет набора тестов подписи AWS — с плюсом; секрет из примеров
+    // документации AWS (со слешем) — другой ключ.
+    secretKey: 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY',
+    region: 'us-east-1',
+    service: 'service',
+  },
+  amzDate: '20150830T123600Z',
+  method: 'GET',
+  path: '/',
+  headers: {
+    host: 'example.amazonaws.com',
+    'x-amz-date': '20150830T123600Z',
+  } as Record<string, string>,
+  authorization:
+    'AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, ' +
+    'SignedHeaders=host;x-amz-date, ' +
+    'Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31',
+};
+
+test('копия подписи моста воспроизводит заголовок Authorization вектора get-vanilla', async () => {
+  const bridge = await importBridge();
+  const headers = bridge.signSigV4({
+    method: VECTOR.method,
+    path: VECTOR.path,
+    headers: VECTOR.headers,
+    payload: new Uint8Array(0),
+    amzDate: VECTOR.amzDate,
+    accessKey: VECTOR.credentials.accessKey,
+    secretKey: VECTOR.credentials.secretKey,
+    region: VECTOR.credentials.region,
+    service: VECTOR.credentials.service,
+  });
+  assert.equal(headers.Authorization, VECTOR.authorization);
+});
+
+test('копия момента UTC моста даёт формат x-amz-date', async () => {
+  const bridge = await importBridge();
+  assert.equal(bridge.amzTimestamp(new Date('2015-08-30T12:36:00.999Z')), '20150830T123600Z');
+});
+
+// --- Подкоманда call: паритет с мостом сервера -----------------------------------
 
 // Одноразовый сервер Инструментов: свободный порт, тестовый токен.
 let serverPort = 0;
@@ -358,9 +471,9 @@ test('макет сервера с выводом 2 МиБ: вывод дохо�
   }
 });
 
-// --- Доставка: задача 3.2 изменения model-change-delivery ----------------------
+// --- Подкоманда deliver: задача 1.2 — доставка по ссылке из S3 -------------------
 
-/** Одноразовый рабочий каталог внутри .tmp/ — проект, из которого запущен процесс. */
+/** Одноразовый рабочий каталог внутри .tmp/ — проект-потребитель. */
 function makeWorkspace(label: string): string {
   return mkdtempSync(join(forgeRoot, `.tmp/forge-bridge-${label}-`));
 }
@@ -379,17 +492,54 @@ async function listFiles(root: string, dir = root): Promise<string[]> {
   return files;
 }
 
-/** Доставка мостом Рабочего процесса из рабочего каталога на сервер по адресу-порт. */
-function deliverBridge(args: unknown, cwd: string, env: NodeJS.ProcessEnv = serverEnv, port = serverPort): Promise<RunResult> {
-  return runScript(bridgePath, ['deliver', JSON.stringify(args), '--http', `127.0.0.1:${port}`], env, cwd);
+/** Файлы дерева рекурсивно с содержимым — пути относительно корня. */
+async function readTree(root: string, dir = root, prefix = ''): Promise<{ path: string; bytes: Buffer }[]> {
+  const files: { path: string; bytes: Buffer }[] = [];
+  for (const entry of (await readdir(dir, { withFileTypes: true })).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    const path = prefix === '' ? entry.name : `${prefix}/${entry.name}`;
+    if (entry.isDirectory()) {
+      files.push(...(await readTree(root, join(dir, entry.name), path)));
+    } else {
+      files.push({ path, bytes: await readFile(join(dir, entry.name)) });
+    }
+  }
+  return files;
 }
 
-interface MockFile {
-  path: string;
-  size: number;
-  sha256: string;
-  content?: string;
-  contentBase64?: string;
+function sha256(bytes: Buffer | Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+/** Окружение доставки: тестовые ключи S3 и адрес макета — наследство
+ *  окружения не берётся, чтобы тесты отсутствующих ключей не видели
+ *  ключей, подложенных задачами mise. */
+function s3Env(port: number, changes: Record<string, string | undefined> = {}): Record<string, string> {
+  const env: Record<string, string> = {
+    PATH: process.env.PATH ?? '',
+    FORGE_S3_ENDPOINT: `http://127.0.0.1:${port}`,
+    FORGE_S3_BUCKET: 'forge',
+    FORGE_S3_REGION: 'us-east-1',
+    FORGE_S3_ACCESS_KEY: S3_ACCESS_KEY,
+    FORGE_S3_SECRET_KEY: S3_SECRET_KEY,
+  };
+  for (const [name, value] of Object.entries(changes)) {
+    if (value === undefined) {
+      delete env[name];
+    } else {
+      env[name] = value;
+    }
+  }
+  return env;
+}
+
+/** Доставка мостом Рабочего процесса — без наследства окружения. */
+function deliverBridge(
+  args: unknown,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  extra: readonly string[] = [],
+): Promise<RunResult> {
+  return runScript(bridgePath, ['deliver', JSON.stringify(args), ...extra], env, cwd);
 }
 
 interface DeliverySummary {
@@ -398,122 +548,141 @@ interface DeliverySummary {
   removed: string[];
 }
 
-function textFile(path: string, content: string): MockFile {
-  return {
-    path,
-    size: Buffer.byteLength(content, 'utf8'),
-    sha256: createHash('sha256').update(content, 'utf8').digest('hex'),
-    content,
-  };
+interface VersionFile {
+  path: string;
+  bytes: Buffer;
 }
 
-/** Ответ сервера — результат команды; stdout передан строкой. */
-function commandAnswer(exitCode: number, stdout: string, stderr = ''): unknown {
-  return {
-    content: [{ type: 'text', text: 'ok' }],
-    structuredContent: { command: 'node cli.ts', exitCode, stdout, stderr },
-  };
-}
-
-/** Ответ сервера — перечень файлов чтения. */
-function filesAnswer(files: MockFile[]): unknown {
-  return { content: [{ type: 'text', text: 'ok' }], structuredContent: { files } };
+function textFile(path: string, content: string): VersionFile {
+  return { path, bytes: Buffer.from(content, 'utf8') };
 }
 
 /** Модуль модели макета — с обязательными частями. */
-function mockModelFiles(): MockFile[] {
-  return [textFile('buf.yaml', 'version: v2\n'), textFile('proto/m/model.proto', 'syntax = "proto3";\n')];
+function mockModelFiles(): VersionFile[] {
+  return [textFile('model/buf.yaml', 'version: v2\n'), textFile('model/proto/m/model.proto', 'syntax = "proto3";\n')];
 }
 
 /** Комплект макета — с обязательными частями; драйвер — двоичным. */
 const MOCK_JAR = Buffer.from([0xca, 0xfe, 0xba, 0xbe]);
-function mockKitFiles(): MockFile[] {
+function mockKitFiles(): VersionFile[] {
   return [
-    textFile('changelogs/root-changelog.xml', '<root/>\n'),
-    textFile('opensearch/order.json', '{}\n'),
-    {
-      path: 'liquibase_libs/driver.jar',
-      size: MOCK_JAR.length,
-      sha256: createHash('sha256').update(MOCK_JAR).digest('hex'),
-      contentBase64: MOCK_JAR.toString('base64'),
-    },
-    textFile('README.md', '# Комплект Данных наката\n'),
-    textFile('apply.sh', '#!/usr/bin/env bash\n'),
-    textFile('manifest.json', `${JSON.stringify({ origin: 'макет', files: [] })}\n`),
+    textFile('kit/changelogs/root-changelog.xml', '<root/>\n'),
+    textFile('kit/opensearch/order.json', '{}\n'),
+    { path: 'kit/liquibase_libs/driver.jar', bytes: MOCK_JAR },
+    textFile('kit/README.md', '# Комплект Данных наката\n'),
+    textFile('kit/apply.sh', '#!/usr/bin/env bash\n'),
+    textFile('kit/manifest.json', `${JSON.stringify({ origin: 'макет', files: [] })}\n`),
   ];
 }
 
-/** Обработчик макета: read_draft — модуль, read_apply_data_kit — комплект или отказ команды. */
-function mockAnswer(
-  model: MockFile[],
-  kit: MockFile[] | { code: number; stderr: string },
-): (name: string) => unknown {
-  return (name) => {
-    if (name === 'read_draft') {
-      return filesAnswer(model);
-    }
-    if (name === 'read_apply_data_kit') {
-      return Array.isArray(kit) ? commandAnswer(0, JSON.stringify({ files: kit })) : commandAnswer(kit.code, '', kit.stderr);
-    }
-    return { isError: true, content: [{ type: 'text', text: `инструмент неизвестен: ${name}` }] };
-  };
+interface S3Request {
+  readonly method: string;
+  readonly url: string;
+  readonly authorization: string;
 }
 
-/** Макет сервера Инструментов: каждый вызов отвечает результатом обработчика по имени инструмента. */
-async function startMockServer(answer: (name: string) => unknown): Promise<{ port: number; close: () => Promise<void> }> {
+interface S3Mock {
+  readonly port: number;
+  readonly objects: Map<string, Buffer>;
+  readonly requests: S3Request[];
+  readonly violations: string[];
+  readonly close: () => Promise<void>;
+}
+
+/** Макет S3 на node:http: объекты в памяти по полному пути /<бакет>/<ключ>;
+ *  каждая подпись сверяется с подписью операции «Версионирование». */
+async function startS3Mock(options: { readonly deny?: boolean } = {}): Promise<S3Mock> {
+  const objects = new Map<string, Buffer>();
+  const requests: S3Request[] = [];
+  const violations: string[] = [];
+  let port = 0;
   const mock = createServer((req, res) => {
-    let body = '';
-    req.on('data', (c: Buffer) => (body += c));
+    req.on('data', () => {});
     req.on('end', () => {
-      const message = JSON.parse(body) as { id?: number; method: string; params?: { name?: string } };
-      if (message.method === 'initialize') {
-        res.writeHead(200, { 'content-type': 'application/json' });
-        res.end(
-          JSON.stringify({
-            jsonrpc: '2.0',
-            id: message.id,
-            result: { protocolVersion: '2025-06-18', capabilities: {}, serverInfo: { name: 'mock', version: '0.0.0' } },
-          }),
-        );
+      const url = req.url ?? '/';
+      const authorization = String(req.headers.authorization ?? '');
+      requests.push({ method: req.method ?? '', url, authorization });
+      const expected = signS3Request({
+        method: 'GET',
+        host: `127.0.0.1:${port}`,
+        path: url,
+        payload: new Uint8Array(0),
+        amzDate: String(req.headers['x-amz-date'] ?? ''),
+        credentials: { accessKey: S3_ACCESS_KEY, secretKey: S3_SECRET_KEY, region: 'us-east-1', service: 's3' },
+      });
+      if (authorization !== expected.Authorization) {
+        violations.push(`подпись не совпала с операцией «Версионирование»: ${url}`);
+      }
+      if (req.headers['x-amz-content-sha256'] !== EMPTY_SHA256) {
+        violations.push(`сумма пустого тела не сошлась: ${url}`);
+      }
+      if (req.method !== 'GET') {
+        violations.push(`метод не GET: ${String(req.method)} ${url}`);
+      }
+      if (options.deny === true) {
+        res.writeHead(403, { 'content-type': 'application/xml' });
+        res.end('<Error><Code>AccessDenied</Code></Error>');
         return;
       }
-      if (message.method === 'notifications/initialized') {
-        res.writeHead(202);
-        res.end();
+      const object = objects.get(url);
+      if (object === undefined) {
+        res.writeHead(404, { 'content-type': 'application/xml' });
+        res.end('<Error><Code>NoSuchKey</Code></Error>');
         return;
       }
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: answer(message.params?.name ?? '') }));
+      res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': object.length });
+      res.end(object);
     });
   });
-  const port = await new Promise<number>((resolve, reject) => {
+  port = await new Promise<number>((resolve, reject) => {
     mock.once('error', reject);
     mock.listen(0, '127.0.0.1', () => {
       const address = mock.address();
       if (address === null || typeof address === 'string') {
-        reject(new Error('макет не поднялся'));
+        reject(new Error('макет S3 не поднялся'));
         return;
       }
       resolve(address.port);
     });
   });
-  return { port, close: () => new Promise<void>((resolve) => mock.close(() => resolve())) };
+  return { port, objects, requests, violations, close: () => new Promise<void>((resolve) => mock.close(() => resolve())) };
 }
 
-function mockEnv(port: number): NodeJS.ProcessEnv {
-  return { ...process.env, [HTTP_TOKEN_VARIABLE]: `mock-${port}` };
+/** Ссылка на Версию модели. */
+interface Reference {
+  model: string;
+  version: number;
+  sha256: string;
+}
+
+/** Публикация версии в макет — раскладкой и манифестом операции. */
+function publishVersion(mock: S3Mock, model: string, version: number, files: readonly VersionFile[]): Reference {
+  const root = `models/${model}/versions/${version}`;
+  const manifest = {
+    model,
+    version,
+    files: files.map((file) => ({ path: file.path, sha256: sha256(file.bytes), size: file.bytes.length })),
+  };
+  const manifestBytes = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+  mock.objects.set(`/forge/${root}/manifest.json`, manifestBytes);
+  for (const file of files) {
+    mock.objects.set(`/forge/${root}/${file.path}`, file.bytes);
+  }
+  return { model, version, sha256: sha256(manifestBytes) };
 }
 
 test('deliver на макете: полный набор записан, двоичный драйвер восстановлен, код 0', async () => {
-  const mock = await startMockServer(mockAnswer(mockModelFiles(), mockKitFiles()));
+  const mock = await startS3Mock();
+  const files = [...mockModelFiles(), ...mockKitFiles()];
+  const reference = publishVersion(mock, 'm', 1, files);
   const workspace = makeWorkspace('mock');
   try {
-    const result = await deliverBridge({ project: 'p', destination: 'models/m' }, workspace, mockEnv(mock.port), mock.port);
+    const result = await deliverBridge({ reference, destination: 'models/m' }, workspace, s3Env(mock.port));
     assert.equal(result.code, 0, result.stderr);
     const summary = JSON.parse(result.stdout) as DeliverySummary;
     assert.equal(summary.destination, 'models/m');
     assert.deepEqual(summary.removed, []);
-    assert.equal(summary.files.length, mockModelFiles().length + mockKitFiles().length);
+    assert.equal(summary.files.length, files.length);
 
     const root = join(workspace, 'models/m');
     assert.deepEqual(await listFiles(root), [
@@ -530,26 +699,101 @@ test('deliver на макете: полный набор записан, дво�
     assert.ok((await readFile(join(root, 'kit/liquibase_libs/driver.jar'))).equals(MOCK_JAR), 'двоичный файл — теми же байтами');
     assert.ok((await stat(join(root, 'kit/apply.sh'))).mode & 0o111, 'apply.sh исполняемый');
     for (const file of summary.files) {
-      assert.equal(createHash('sha256').update(await readFile(join(root, file.path))).digest('hex'), file.sha256, file.path);
+      assert.equal(sha256(await readFile(join(root, file.path))), file.sha256, file.path);
     }
-    const record = JSON.parse(await readFile(join(root, '.forge-delivery.json'), 'utf8')) as { project: string; files: { path: string }[] };
-    assert.equal(record.project, 'p');
-    assert.deepEqual(record.files.map((file) => file.path).sort(), summary.files.map((file) => file.path).sort());
+    const record = JSON.parse(await readFile(join(root, '.forge-delivery.json'), 'utf8')) as { reference: Reference };
+    assert.deepEqual(record.reference, reference, 'запись доставки называет ссылку');
+    assert.deepEqual(mock.violations, [], 'заголовки запросов подписаны как у операции «Версионирование»');
   } finally {
     await mock.close();
     rmSync(workspace, { recursive: true, force: true });
   }
 });
 
-test('deliver на макете: сумма из ответа не сошлась — код 4, ничего не записано', async () => {
-  const model = mockModelFiles();
-  model[0] = { ...model[0], sha256: '0'.repeat(64) };
-  const mock = await startMockServer(mockAnswer(model, mockKitFiles()));
+test('deliver по умолчаниям координат: порт MINIO_PORT, бакет forge, регион us-east-1', async () => {
+  const mock = await startS3Mock();
+  const reference = publishVersion(mock, 'm', 1, [...mockModelFiles(), ...mockKitFiles()]);
+  const workspace = makeWorkspace('defaults');
+  try {
+    const env = s3Env(mock.port, {
+      FORGE_S3_ENDPOINT: undefined,
+      FORGE_S3_BUCKET: undefined,
+      FORGE_S3_REGION: undefined,
+      MINIO_PORT: String(mock.port),
+    });
+    const result = await deliverBridge({ reference, destination: 'models/m' }, workspace, env);
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(mock.violations, [], 'подпись по умолчанию региона сошлась');
+    assert.equal(existsSync(join(workspace, 'models/m/kit/apply.sh')), true);
+  } finally {
+    await mock.close();
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('deliver: учебный проект опубликован в S3 — комплект байт-в-байт равен экспорту', async () => {
+  const mock = await startS3Mock();
+  const workspace = makeWorkspace('full');
+  const exported = mkdtempSync(join(forgeRoot, '.tmp/forge-bridge-export-'));
+  try {
+    const kitRun = await runScript(applyCli, [supportProject, 'export', '--dest', exported], process.env, forgeRoot);
+    assert.equal(kitRun.code, 0, kitRun.stderr);
+    const kit = await readTree(exported);
+    const module = (await readTree(join(forgeRoot, supportProject)))
+      .filter(
+        (file) =>
+          file.path === 'buf.yaml' ||
+          file.path === 'forge.yaml' ||
+          file.path.startsWith('proto/') ||
+          file.path.startsWith('vendor/'),
+      )
+      .map((file) => ({ path: `model/${file.path}`, bytes: file.bytes }));
+    const reference = publishVersion(mock, 'example', 1, [
+      ...module,
+      ...kit.map((file) => ({ path: `kit/${file.path}`, bytes: file.bytes })),
+    ]);
+
+    const result = await deliverBridge({ reference, destination: 'models/example' }, workspace, s3Env(mock.port));
+    assert.equal(result.code, 0, result.stderr);
+    const summary = JSON.parse(result.stdout) as DeliverySummary;
+    assert.equal(summary.destination, 'models/example');
+    assert.deepEqual(summary.removed, []);
+    const root = join(workspace, 'models/example');
+
+    const kitRoot = join(root, 'kit');
+    assert.deepEqual(await listFiles(kitRoot), await listFiles(exported));
+    for (const file of kit) {
+      assert.ok((await readFile(join(kitRoot, file.path))).equals(file.bytes), file.path);
+    }
+    assert.ok((await stat(join(kitRoot, 'apply.sh'))).mode & 0o111, 'apply.sh исполняемый');
+    for (const file of module) {
+      assert.ok((await readFile(join(root, file.path))).equals(file.bytes), file.path);
+    }
+    for (const file of summary.files) {
+      assert.equal(sha256(await readFile(join(root, file.path))), file.sha256, file.path);
+    }
+    const record = JSON.parse(await readFile(join(root, '.forge-delivery.json'), 'utf8')) as { reference: Reference };
+    assert.deepEqual(record.reference, reference);
+    assert.deepEqual(mock.violations, [], 'подписи запросов — как у операции «Версионирование»');
+  } finally {
+    await mock.close();
+    rmSync(workspace, { recursive: true, force: true });
+    rmSync(exported, { recursive: true, force: true });
+  }
+});
+
+test('deliver: сумма манифеста разошлась со ссылкой — код 4, ничего не записано', async () => {
+  const mock = await startS3Mock();
+  const reference = publishVersion(mock, 'm', 1, [...mockModelFiles(), ...mockKitFiles()]);
   const workspace = makeWorkspace('badsum');
   try {
-    const result = await deliverBridge({ project: 'p', destination: 'models/m' }, workspace, mockEnv(mock.port), mock.port);
+    const result = await deliverBridge(
+      { reference: { ...reference, sha256: '0'.repeat(64) }, destination: 'models/m' },
+      workspace,
+      s3Env(mock.port),
+    );
     assert.equal(result.code, 4);
-    assert.match(result.stderr, /контрольная сумма не сошлась: buf\.yaml/);
+    assert.match(result.stderr, /сумма манифеста версии разошлась со ссылкой/);
     assert.equal(existsSync(join(workspace, 'models')), false, 'назначение не создано');
   } finally {
     await mock.close();
@@ -557,12 +801,71 @@ test('deliver на макете: сумма из ответа не сошлас�
   }
 });
 
-test('deliver на макете: неполный комплект — код 4 с именами отсутствующего', async () => {
-  const kit = mockKitFiles().filter((file) => !file.path.startsWith('liquibase_libs/') && file.path !== 'apply.sh');
-  const mock = await startMockServer(mockAnswer(mockModelFiles(), kit));
+test('deliver: версия не опубликована — код 4, ничего не записано', async () => {
+  const mock = await startS3Mock();
+  const reference = publishVersion(mock, 'm', 1, [...mockModelFiles(), ...mockKitFiles()]);
+  const workspace = makeWorkspace('notpublished');
+  try {
+    const result = await deliverBridge(
+      { reference: { ...reference, version: 2 }, destination: 'models/m' },
+      workspace,
+      s3Env(mock.port),
+    );
+    assert.equal(result.code, 4);
+    assert.match(result.stderr, /не опубликована: манифеста версии нет/);
+    assert.equal(existsSync(join(workspace, 'models')), false);
+  } finally {
+    await mock.close();
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('deliver: манифест называет другую модель — код 4', async () => {
+  const mock = await startS3Mock();
+  const files = [...mockModelFiles(), ...mockKitFiles()];
+  const published = publishVersion(mock, 'b', 1, files);
+  const alien = mock.objects.get('/forge/models/b/versions/1/manifest.json');
+  assert.notEqual(alien, undefined);
+  mock.objects.set('/forge/models/a/versions/1/manifest.json', alien!);
+  const workspace = makeWorkspace('alien');
+  try {
+    const result = await deliverBridge(
+      { reference: { model: 'a', version: 1, sha256: published.sha256 }, destination: 'models/a' },
+      workspace,
+      s3Env(mock.port),
+    );
+    assert.equal(result.code, 4);
+    assert.match(result.stderr, /манифест версии называет другую модель или номер/);
+    assert.equal(existsSync(join(workspace, 'models')), false);
+  } finally {
+    await mock.close();
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('deliver: файл версии не сходится с манифестом — код 4 до записи', async () => {
+  const mock = await startS3Mock();
+  const reference = publishVersion(mock, 'm', 1, [...mockModelFiles(), ...mockKitFiles()]);
+  mock.objects.set('/forge/models/m/versions/1/kit/README.md', Buffer.from('другое содержимое\n', 'utf8'));
+  const workspace = makeWorkspace('corrupt');
+  try {
+    const result = await deliverBridge({ reference, destination: 'models/m' }, workspace, s3Env(mock.port));
+    assert.equal(result.code, 4);
+    assert.match(result.stderr, /файл версии не сходится с манифестом: kit\/README\.md/);
+    assert.equal(existsSync(join(workspace, 'models')), false);
+  } finally {
+    await mock.close();
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('deliver: неполный комплект — код 4 с именами отсутствующего', async () => {
+  const mock = await startS3Mock();
+  const kit = mockKitFiles().filter((file) => file.path !== 'kit/apply.sh' && !file.path.startsWith('kit/liquibase_libs/'));
+  const reference = publishVersion(mock, 'm', 1, [...mockModelFiles(), ...kit]);
   const workspace = makeWorkspace('partial');
   try {
-    const result = await deliverBridge({ project: 'p', destination: 'models/m' }, workspace, mockEnv(mock.port), mock.port);
+    const result = await deliverBridge({ reference, destination: 'models/m' }, workspace, s3Env(mock.port));
     assert.equal(result.code, 4);
     assert.match(result.stderr, /комплект: нет apply\.sh/);
     assert.match(result.stderr, /комплект: нет пакетов драйвера/);
@@ -573,50 +876,24 @@ test('deliver на макете: неполный комплект — код 4 
   }
 });
 
-test('deliver на макете: путь набора проходит через файл — код 4 до записи, ничего не записано', async () => {
-  const kit = [...mockKitFiles(), textFile('x', 'файл\n'), textFile('x/y', 'файл по пути через файл\n')];
-  const mock = await startMockServer(mockAnswer(mockModelFiles(), kit));
-  const workspace = makeWorkspace('collision');
-  try {
-    const result = await deliverBridge({ project: 'p', destination: 'models/m' }, workspace, mockEnv(mock.port), mock.port);
-    assert.equal(result.code, 4);
-    assert.match(result.stderr, /комплект: файл набора — каталог другого файла: x/);
-    assert.deepEqual(await listFiles(workspace), []);
-  } finally {
-    await mock.close();
-    rmSync(workspace, { recursive: true, force: true });
-  }
-});
-
-test('deliver на макете: запись не удалась посреди набора — код 2, файлы доставки убраны', { skip: process.getuid?.() === 0 }, async () => {
-  const mock = await startMockServer(mockAnswer(mockModelFiles(), mockKitFiles()));
-  const workspace = makeWorkspace('locked');
-  // Каталог для Index JSON записан заранее и закрыт на запись: модель и changelog
-  // записываются, Index JSON — нет.
-  const locked = join(workspace, 'models/m/kit/opensearch');
-  mkdirSync(locked, { recursive: true });
-  chmodSync(locked, 0o500);
-  try {
-    const result = await deliverBridge({ project: 'p', destination: 'models/m' }, workspace, mockEnv(mock.port), mock.port);
-    assert.equal(result.code, 2);
-    assert.match(result.stderr, /не удалось записать kit\/opensearch\/order\.json/);
-    assert.deepEqual(await listFiles(join(workspace, 'models/m')), [], 'наполовину записанного набора не осталось');
-  } finally {
-    chmodSync(locked, 0o700);
-    await mock.close();
-    rmSync(workspace, { recursive: true, force: true });
-  }
-});
-
-test('deliver на макете: сервер не собрал комплект — код команды и её причина', async () => {
-  const mock = await startMockServer(
-    mockAnswer(mockModelFiles(), { code: 1, stderr: 'Данные наката неполны: нет changelogs/root-changelog.xml\n' }),
+test('deliver: манифест комплекта разошёлся с файлами — код 4', async () => {
+  const mock = await startS3Mock();
+  const kit = mockKitFiles().filter((file) => file.path !== 'kit/manifest.json');
+  const readme = kit.find((file) => file.path === 'kit/README.md');
+  assert.notEqual(readme, undefined);
+  const manifest = textFile(
+    'kit/manifest.json',
+    `${JSON.stringify({
+      origin: 'макет',
+      files: [{ path: 'README.md', sha256: '0'.repeat(64), size: readme!.bytes.length }],
+    })}\n`,
   );
-  const workspace = makeWorkspace('nokit');
+  const reference = publishVersion(mock, 'm', 1, [...mockModelFiles(), ...kit, manifest]);
+  const workspace = makeWorkspace('kitmanifest');
   try {
-    const result = await deliverBridge({ project: 'p', destination: 'models/m' }, workspace, mockEnv(mock.port), mock.port);
-    assert.equal(result.code, 1);
-    assert.match(result.stderr, /root-changelog\.xml/);
+    const result = await deliverBridge({ reference, destination: 'models/m' }, workspace, s3Env(mock.port));
+    assert.equal(result.code, 4);
+    assert.match(result.stderr, /комплект: файл разошёлся с манифестом: README\.md/);
     assert.equal(existsSync(join(workspace, 'models')), false);
   } finally {
     await mock.close();
@@ -624,48 +901,16 @@ test('deliver на макете: сервер не собрал комплект
   }
 });
 
-test('deliver: учебный проект — model/ и kit/ записаны, kit/ байт-в-байт равен комплекту export --dest', async () => {
-  const workspace = makeWorkspace('deliver');
-  const exported = mkdtempSync(join(forgeRoot, '.tmp/forge-bridge-export-'));
-  try {
-    const result = await deliverBridge({ project: supportProject, destination: 'models/example' }, workspace);
-    assert.equal(result.code, 0, result.stderr);
-    const summary = JSON.parse(result.stdout) as DeliverySummary;
-    const root = join(workspace, 'models/example');
-
-    const model = summary.files.filter((file) => file.source === 'model').map((file) => file.path.slice('model/'.length));
-    assert.ok(model.includes('buf.yaml') && model.includes('forge.yaml'), 'модуль целиком');
-    assert.ok(model.includes('vendor/googleapis/google/type/date.proto'), 'vendor/ — без него модуль не компилируется');
-    assert.ok(model.some((path) => path.startsWith('proto/') && path.endsWith('model.proto')));
-
-    const kitRun = await runScript(applyCli, [supportProject, 'export', '--dest', exported], serverEnv, forgeRoot);
-    assert.equal(kitRun.code, 0, kitRun.stderr);
-    const kitRoot = join(root, 'kit');
-    assert.deepEqual(await listFiles(kitRoot), await listFiles(exported));
-    for (const path of await listFiles(exported)) {
-      assert.ok((await readFile(join(exported, path))).equals(await readFile(join(kitRoot, path))), path);
-    }
-    assert.ok((await stat(join(kitRoot, 'apply.sh'))).mode & 0o111, 'apply.sh исполняемый');
-
-    for (const file of summary.files) {
-      assert.equal(createHash('sha256').update(await readFile(join(root, file.path))).digest('hex'), file.sha256, file.path);
-    }
-    const record = JSON.parse(await readFile(join(root, '.forge-delivery.json'), 'utf8')) as { project: string };
-    assert.equal(record.project, supportProject);
-  } finally {
-    rmSync(workspace, { recursive: true, force: true });
-    rmSync(exported, { recursive: true, force: true });
-  }
-});
-
 test('deliver повторно: файл прежней доставки исчезнувший из комплекта удалён, прочие файлы не тронуты', async () => {
+  const mock = await startS3Mock();
+  const reference = publishVersion(mock, 'm', 1, [...mockModelFiles(), ...mockKitFiles()]);
   const workspace = makeWorkspace('repeat');
   try {
-    const first = await deliverBridge({ project: supportProject, destination: 'models/example' }, workspace);
+    const first = await deliverBridge({ reference, destination: 'models/m' }, workspace, s3Env(mock.port));
     assert.equal(first.code, 0, first.stderr);
-    const root = join(workspace, 'models/example');
+    const root = join(workspace, 'models/m');
 
-    // Прежняя доставка записала файл, которого в новом комплекте нет; рядом — чужой файл вне model/ и kit/.
+    // Прежняя доставка записала файл, которого в новой версии нет; рядом — чужой файл вне model/ и kit/.
     const stale = 'kit/liquibase_libs/old/nested.jar';
     mkdirSync(join(root, 'kit/liquibase_libs/old'));
     writeFileSync(join(root, stale), 'старый пакет');
@@ -674,7 +919,7 @@ test('deliver повторно: файл прежней доставки исч�
     const record = JSON.parse(await readFile(recordPath, 'utf8')) as { files: unknown[] };
     writeFileSync(recordPath, JSON.stringify({ ...record, files: [...record.files, { path: stale, sha256: 'x', size: 1 }] }));
 
-    const second = await deliverBridge({ project: supportProject, destination: 'models/example' }, workspace);
+    const second = await deliverBridge({ reference, destination: 'models/m' }, workspace, s3Env(mock.port));
     assert.equal(second.code, 0, second.stderr);
     assert.deepEqual((JSON.parse(second.stdout) as DeliverySummary).removed, [stale]);
     assert.equal(existsSync(join(root, stale)), false, 'файл прежней доставки удалён');
@@ -688,23 +933,26 @@ test('deliver повторно: файл прежней доставки исч�
 
     // Запись доставки утрачена, файлы те же: повторная запись тем же содержимым — не чужая.
     rmSync(recordPath);
-    const third = await deliverBridge({ project: supportProject, destination: 'models/example' }, workspace);
+    const third = await deliverBridge({ reference, destination: 'models/m' }, workspace, s3Env(mock.port));
     assert.equal(third.code, 0, third.stderr);
     assert.equal(existsSync(recordPath), true, 'запись доставки восстановлена');
   } finally {
+    await mock.close();
     rmSync(workspace, { recursive: true, force: true });
   }
 });
 
 test('deliver: посторонние файлы в назначении — код 4 до записи, ни один файл не изменён', async () => {
+  const mock = await startS3Mock();
+  const reference = publishVersion(mock, 'm', 1, [...mockModelFiles(), ...mockKitFiles()]);
   const workspace = makeWorkspace('foreign');
   try {
-    const root = join(workspace, 'models/example');
+    const root = join(workspace, 'models/m');
     mkdirSync(join(root, 'kit'), { recursive: true });
     writeFileSync(join(root, 'kit/notes.txt'), 'заметка потребителя');
     // Файл по пути комплекта с чужим содержимым доставка переписала бы — тоже посторонний.
     writeFileSync(join(root, 'kit/README.md'), 'своя инструкция');
-    const result = await deliverBridge({ project: supportProject, destination: 'models/example' }, workspace);
+    const result = await deliverBridge({ reference, destination: 'models/m' }, workspace, s3Env(mock.port));
     assert.equal(result.code, 4);
     assert.match(result.stderr, /kit\/notes\.txt — не из комплекта и не записан доставкой/);
     assert.match(result.stderr, /kit\/README\.md — не записан доставкой, а содержимое отличается от доставляемого/);
@@ -713,65 +961,153 @@ test('deliver: посторонние файлы в назначении — к�
     assert.equal(existsSync(join(root, 'model')), false, 'модель не записана');
     assert.equal(existsSync(join(root, '.forge-delivery.json')), false, 'запись доставки не создана');
   } finally {
+    await mock.close();
     rmSync(workspace, { recursive: true, force: true });
   }
 });
 
-test('deliver: проект без Данных наката — код 1 с причиной, в назначение ничего не записано', async () => {
-  const project = `.tmp/forge-bridge-empty-${process.pid}`;
-  const formed = await callBridge('model_init', { project, package: 'forge.bridge.empty' });
-  assert.equal(formed.code, 0, formed.stderr);
-  const workspace = makeWorkspace('empty');
+test('deliver на макете: назначение — корень модуля buf — код 4 до записи', async () => {
+  const mock = await startS3Mock();
+  const reference = publishVersion(mock, 'm', 1, [...mockModelFiles(), ...mockKitFiles()]);
+  const workspace = makeWorkspace('module-root');
   try {
-    const result = await deliverBridge({ project, destination: 'models/empty' }, workspace);
-    assert.equal(result.code, 1);
-    assert.match(result.stderr, /root-changelog\.xml/);
-    assert.equal(existsSync(join(workspace, 'models/empty')), false);
+    mkdirSync(join(workspace, 'models/m'), { recursive: true });
+    writeFileSync(join(workspace, 'models/m/buf.yaml'), 'version: v2\n');
+    const result = await deliverBridge({ reference, destination: 'models/m' }, workspace, s3Env(mock.port));
+    assert.equal(result.code, 4);
+    assert.match(result.stderr, /корень модуля buf/);
+    assert.deepEqual(await listFiles(join(workspace, 'models/m')), ['buf.yaml'], 'в назначении остался только прежний buf.yaml');
+  } finally {
+    await mock.close();
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('deliver: запись не удалась посреди набора — код 2, файлы доставки убраны', { skip: process.getuid?.() === 0 }, async () => {
+  const mock = await startS3Mock();
+  const reference = publishVersion(mock, 'm', 1, [...mockModelFiles(), ...mockKitFiles()]);
+  const workspace = makeWorkspace('locked');
+  // Каталог для Index JSON записан заранее и закрыт на запись: модель и changelog
+  // записываются, Index JSON — нет.
+  const locked = join(workspace, 'models/m/kit/opensearch');
+  mkdirSync(locked, { recursive: true });
+  chmodSync(locked, 0o500);
+  try {
+    const result = await deliverBridge({ reference, destination: 'models/m' }, workspace, s3Env(mock.port));
+    assert.equal(result.code, 2);
+    assert.match(result.stderr, /не удалось записать kit\/opensearch\/order\.json/);
+    assert.deepEqual(await listFiles(join(workspace, 'models/m')), [], 'наполовину записанного набора не осталось');
+  } finally {
+    chmodSync(locked, 0o700);
+    await mock.close();
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('deliver: ключи доступа к S3 не заданы — код 3, к S3 обращения не было', async () => {
+  const mock = await startS3Mock();
+  const reference = publishVersion(mock, 'm', 1, [...mockModelFiles(), ...mockKitFiles()]);
+  const workspace = makeWorkspace('nokeys');
+  try {
+    for (const name of ['FORGE_S3_ACCESS_KEY', 'FORGE_S3_SECRET_KEY']) {
+      const result = await deliverBridge(
+        { reference, destination: 'models/m' },
+        workspace,
+        s3Env(mock.port, { [name]: undefined }),
+      );
+      assert.equal(result.code, 3, name);
+      assert.match(result.stderr, new RegExp(name));
+    }
+    assert.equal(mock.requests.length, 0, 'к S3 обращения не было');
+    assert.deepEqual(await listFiles(workspace), [], 'назначение не создано');
+  } finally {
+    await mock.close();
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('deliver: доступ к S3 не выдан — код 3, ничего не записано', async () => {
+  const mock = await startS3Mock({ deny: true });
+  const reference = { model: 'm', version: 1, sha256: '0'.repeat(64) };
+  const workspace = makeWorkspace('denied');
+  try {
+    const result = await deliverBridge({ reference, destination: 'models/m' }, workspace, s3Env(mock.port));
+    assert.equal(result.code, 3);
+    assert.match(result.stderr, /S3 отказал в доступе/);
+    assert.match(result.stderr, /доступ выдаёт администратор/);
+    assert.ok(mock.requests.length > 0, 'макет видел запрос');
+    assert.deepEqual(await listFiles(workspace), [], 'назначение не создано');
+  } finally {
+    await mock.close();
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('deliver: S3 недоступен — код 3 с причиной', async () => {
+  const port = await freePort();
+  const workspace = makeWorkspace('unreachable');
+  try {
+    const result = await deliverBridge(
+      { reference: { model: 'm', version: 1, sha256: '0'.repeat(64) }, destination: 'models/m' },
+      workspace,
+      s3Env(port),
+    );
+    assert.equal(result.code, 3);
+    assert.match(result.stderr, /S3 недоступен/);
+    assert.deepEqual(await listFiles(workspace), []);
   } finally {
     rmSync(workspace, { recursive: true, force: true });
-    rmSync(join(forgeRoot, project), { recursive: true, force: true });
+  }
+});
+
+test('deliver: к серверу MCP обращения не было — доставка прошла на закрытом порту сервера', async () => {
+  const mock = await startS3Mock();
+  const reference = publishVersion(mock, 'm', 1, [...mockModelFiles(), ...mockKitFiles()]);
+  const workspace = makeWorkspace('nomcp');
+  const port = await freePort();
+  try {
+    // Токен не задан, адрес сервера закрыт — доставка читает только S3.
+    const result = await deliverBridge({ reference, destination: 'models/m' }, workspace, s3Env(mock.port), [
+      '--http',
+      `127.0.0.1:${port}`,
+    ]);
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(existsSync(join(workspace, 'models/m/kit/apply.sh')), true, 'комплект доставлен');
+  } finally {
+    await mock.close();
+    rmSync(workspace, { recursive: true, force: true });
   }
 });
 
 test('deliver: аргументы вне схемы и назначение вне рабочего каталога — код 3', async () => {
+  const mock = await startS3Mock();
+  const reference = publishVersion(mock, 'm', 1, [...mockModelFiles(), ...mockKitFiles()]);
   const workspace = makeWorkspace('args');
   try {
     for (const args of [
-      { project: supportProject },
-      { project: supportProject, destination: 'models/x', extra: 1 },
-      { project: supportProject, destination: '..' },
-      { project: supportProject, destination: 'models/../../x' },
+      { reference },
+      { reference, destination: 'models/x', extra: 1 },
+      { reference, destination: '..' },
+      { reference, destination: 'models/../../x' },
+      { reference: { ...reference, model: 'Bad' }, destination: 'models/x' },
+      { reference: { ...reference, version: 0 }, destination: 'models/x' },
+      { reference: { ...reference, sha256: 'не сумма' }, destination: 'models/x' },
+      'models/x',
     ]) {
-      const result = await deliverBridge(args, workspace);
+      const result = await deliverBridge(args, workspace, s3Env(mock.port));
       assert.equal(result.code, 3, JSON.stringify(args));
-      assert.equal(result.stderr.includes('вызов:') || result.stderr.includes('каталог назначения'), true, result.stderr);
+      assert.equal(result.stderr.includes('вызов:') || result.stderr.includes('каталог назначения') || result.stderr.includes('reference'), true, result.stderr);
     }
+    const raw = await runScript(bridgePath, ['deliver', '{не json}'], s3Env(mock.port), workspace);
+    assert.equal(raw.code, 3);
+    assert.match(raw.stderr, /JSON/);
+    const missing = await runScript(bridgePath, ['deliver'], s3Env(mock.port), workspace);
+    assert.equal(missing.code, 3);
+    assert.match(missing.stderr, /вызов:/);
+    assert.equal(mock.requests.length, 0, 'к S3 обращения не было: отказ до чтения');
     assert.deepEqual(await listFiles(workspace), []);
   } finally {
-    rmSync(workspace, { recursive: true, force: true });
-  }
-});
-
-test('deliver: токен не задан и сервер недоступен — код 3 с причиной', async () => {
-  const workspace = makeWorkspace('offline');
-  const noToken = { ...process.env } as Record<string, string | undefined>;
-  delete noToken[HTTP_TOKEN_VARIABLE];
-  try {
-    const result = await deliverBridge({ project: supportProject, destination: 'models/x' }, workspace, noToken);
-    assert.equal(result.code, 3);
-    assert.match(result.stderr, new RegExp(HTTP_TOKEN_VARIABLE));
-
-    const port = await freePort();
-    const closed = await deliverBridge(
-      { project: supportProject, destination: 'models/x' },
-      workspace,
-      { ...process.env, [HTTP_TOKEN_VARIABLE]: serverToken },
-      port,
-    );
-    assert.equal(closed.code, 3);
-    assert.match(closed.stderr, /никто не слушает|соединение отклонено/);
-    assert.deepEqual(await listFiles(workspace), []);
-  } finally {
+    await mock.close();
     rmSync(workspace, { recursive: true, force: true });
   }
 });
@@ -826,22 +1162,6 @@ test('inspect: корень модуля buf, model/ — файл и назна�
     assert.equal(file.code, 4);
     assert.match(file.stderr, /назначение c — не каталог/);
   } finally {
-    rmSync(workspace, { recursive: true, force: true });
-  }
-});
-
-test('deliver на макете: назначение — корень модуля buf — код 4 до записи', async () => {
-  const mock = await startMockServer(mockAnswer(mockModelFiles(), mockKitFiles()));
-  const workspace = makeWorkspace('module-root');
-  try {
-    mkdirSync(join(workspace, 'models/m'), { recursive: true });
-    writeFileSync(join(workspace, 'models/m/buf.yaml'), 'version: v2\n');
-    const result = await deliverBridge({ project: 'p', destination: 'models/m' }, workspace, mockEnv(mock.port), mock.port);
-    assert.equal(result.code, 4);
-    assert.match(result.stderr, /корень модуля buf/);
-    assert.deepEqual(await listFiles(join(workspace, 'models/m')), ['buf.yaml'], 'в назначении остался только прежний buf.yaml');
-  } finally {
-    await mock.close();
     rmSync(workspace, { recursive: true, force: true });
   }
 });

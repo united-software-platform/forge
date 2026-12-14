@@ -1,31 +1,35 @@
 /* zcode-workflow
 description: "Рабочий процесс изменения модели forge model-change-v2: от Намерения
-  до комплекта в проекте — формирование черновика, три Сверки, Накат,
-  стоп-знаки, согласование и доставка принятой Модели данных с комплектом
-  Данных наката в каталог назначения; к forge обращается только инструментами
-  MCP — мостом-файлом .zcode/workflows/forge-bridge.mjs рядом со сценарием."
-whenToUse: "Когда нужно провести Изменение модели данных от Намерения до готового
-  комплекта в проекте по шагам ADR docs/adr/model-change-workflow.md, не
-  привязываясь к машине forge: процесс зовёт только инструменты MCP сервера
-  Инструментов forge и переносится копией двух файлов — сценария и моста;
-  принятый запуск оставляет в каталоге назначения model/ и kit/."
+  до Версии модели в S3 и комплекта в проекте — открытие Изменения модели,
+  формирование черновика в рабочем каталоге запуска, три Сверки, Накат,
+  стоп-знаки, согласование; принятое изменение публикуется в S3 и последним
+  шагом доставляется в каталог назначения — model/ и kit/ остаются у
+  потребителя; к forge процесс обращается только инструментами MCP —
+  мостом-файлом .zcode/workflows/forge-bridge.mjs рядом со сценарием."
+whenToUse: "Когда нужно провести Изменение модели данных от Намерения до принятой
+  Версии модели в S3 и комплекта в проекте по шагам ADR
+  docs/adr/model-change-workflow.md, не привязываясь к машине forge: процесс зовёт
+  только инструменты MCP сервера Инструментов forge и переносится копией двух
+  файлов — сценария и моста; черновик живёт в рабочем каталоге запуска и
+  зеркалится в S3, принятый запуск публикует Версию модели и оставляет в
+  каталоге назначения model/ и kit/."
 args:
   intent:
     type: string
     description: Намерение — что нужно получить от Модели данных, свободным текстом.
     required: true
-  project:
+  model:
     type: string
-    description: "Каталог моделируемого проекта внутри forge — путь от корня forge:
-      в нём хранятся черновик и Данные наката; в проект они доставляются после
-      принятия."
-    default: .tmp/model-change
+    description: "Имя модели в S3 — строчные латинские буквы, цифры и дефисы:
+      открытие Изменения модели создаёт рабочий каталог запуска в forge и, если у
+      модели есть Версия модели, скачивает её модуль в каталог."
+    required: true
   destination:
     type: string
     description: "Каталог доставки в рабочем каталоге запуска — относительный путь
-      без «..», не корень модуля buf: после принятия в нём появляются model/
-      (Модель данных) и kit/ (комплект Данных наката); по умолчанию
-      models/<последний сегмент project>."
+      без «..», не корень модуля buf и не рабочий каталог запуска: после принятия
+      в нём появляются model/ (Модель данных) и kit/ (комплект Данных наката);
+      по умолчанию models/<model>."
   package:
     type: string
     description: Пакет proto для init новой модели; пусто — пакет выбирает Аналитик.
@@ -53,43 +57,55 @@ args:
     default: false
 */
 
-// Рабочий процесс изменения модели (model-change-v2) — от Намерения до комплекта
-// в проекте, по шагам решения docs/adr/model-change-workflow.md. К forge
-// обращается только инструментами MCP сервера Инструментов — мостом, файлом
-// .zcode/workflows/forge-bridge.mjs рядом со сценарием: идёт к работающему
-// серверу по HTTP, токен — переменная окружения FORGE_MCP_HTTP_TOKEN. Процесс
-// переносится в другой проект ZCode копией двух файлов — сценария и моста.
+// Рабочий процесс изменения модели (model-change-v2) — от Намерения до Версии
+// модели в S3 и комплекта в проекте, по шагам решения docs/adr/model-change-workflow.md.
+// К forge обращается только инструментами MCP сервера Инструментов — мостом, файлом
+// .zcode/workflows/forge-bridge.mjs рядом со сценарием: идёт к работающему серверу
+// по HTTP, токен — переменная окружения FORGE_MCP_HTTP_TOKEN. Процесс переносится
+// в другой проект ZCode копией двух файлов — сценария и моста.
 //
 // Что чем выполняется:
+// - открытие Изменения модели — инструмент model_versioning_open: рабочий каталог
+//   запуска в forge, вид — новое или изменённое — и базовая Версия модели; путь
+//   рабочего каталога процесс передаёт всем Инструментам запуска как project;
 // - формирование черновика — субагент «Аналитик» инструментами формирования по MCP
 //   — по контракту инструментов из своего задания;
 // - Сверка 1, вывод данных наката, Сверка 3, шаг 2 (подготовка Проверочной базы
 //   данных, Сверка 2, Накат, очистка) — Инструменты forge по MCP, детерминированные
-//   гейты; материал проекта (черновик и Данные наката) — инструментами чтения;
+//   гейты; материал запуска (черновик и Данные наката) — инструментами чтения;
+// - черновик зеркалится в S3 инструментом model_versioning_save дважды — после
+//   Сверки 1 и после вывода Данных наката: люди на стоп-знаках видят материал,
+//   равный записанному;
 // - стоп-знаки — субагенты-посредники: решение процесс получает от вызвавшего
 //   через эскалацию (инструмент субагента `escalate`), на третьем — от людей;
-// - доставка принятого — мост командой deliver: читает Модель данных и комплект
-//   Данных наката по MCP, записывает их в каталог назначения рабочего каталога
-//   запуска (model/ и kit/) и сверяет суммы записанного с ответом сервера;
-//   процесс сверх того сверяет суммы с материалом стоп-знаков.
+// - публикация принятого — инструмент model_versioning_publish: номер Версии модели
+//   и ссылка из ответа идут мосту и в отчёт;
+// - доставка принятого — мост командой deliver, последний шаг запуска: читает
+//   Модель данных и комплект Данных наката из S3 по ссылке, сверяет суммы
+//   записанного с манифестом версии и оставляет их в каталоге назначения —
+//   model/ и kit/ — у потребителя; процесс сверх того сверяет суммы с материалом
+//   стоп-знаков.
 //
 // Ограничения:
-// - сценарий git удалён: процесс не определяет ветку, не проверяет Модель на main
-// и не показывает изменений рабочего дерева; ветка, коммит и слияние — дело
-// оператора или системы, ведущей процесс;
+// - веток Изменения модели нет: Модель данных и Данные наката живут в S3; коммит
+// и слияние у проекта-потребителя — его дело, процесс их не выполняет;
 // - один запуск на сервер Инструментов одновременно: база и префикс Проверочной
 // базы данных общие;
 // - инструмент вызывается мостом — файлом .zcode/workflows/forge-bridge.mjs
-//   рядом со сценарием, относительным путём от рабочего каталога запуска:
-//   процесс не зависит от машины forge; при подключённом к сеансу сервере
-//   заменяется нативным инструментом MCP харнеса;
+// рядом со сценарием, относительным путём от рабочего каталога запуска:
+// процесс не зависит от машины forge; при подключённом к сеансу сервере
+// заменяется нативным инструментом MCP харнеса;
+// - рабочий каталог запуска убирается в конце запуска при любом исходе, если
+// Изменение модели открыто; доставка читает только S3 и не зависит от машины
+// forge — она не ждёт, что в forge что-то осталось;
 // - каталог назначения процесс трогает только после принятия, и только внутри
-//   model/ и kit/: посторонние файлы там — отказ моста, исход «не доведено»;
+// model/ и kit/: посторонние файлы там — отказ моста, исход «не доведено»;
 // - пауза пережила сеанс — запускайте заново, а не возобновляйте старый запуск:
-//   возобновление подставляет записанные результаты подготовки, Наката и Сверки 3,
-//   и решение окажется не на свежем результате;
+// возобновление подставляет записанные результаты подготовки, Наката и Сверки 3,
+// и решение окажется не на свежем результате;
 // - остановленный запуск не гарантирует очистки: Проверочную базу данных очистит
-//   подготовка следующего запуска.
+// подготовка следующего запуска, рабочий каталог запуска убирается командой
+// Версионирования clean по его пути.
 
 /** Что сделал Аналитик на формировании — материал отчёта запуска. */
 interface FormationResult {
@@ -207,7 +223,7 @@ function tail(text: string, limit: number): string {
   return trimmed.length <= limit ? trimmed : `…${trimmed.slice(trimmed.length - limit)}`;
 }
 
-/** Число с существительным в родительном падеже: 1 попытка, 2 попытки, 5 попыток. */
+/** Число с существующим словом в родительном падеже: 1 попытка, 2 попытки, 5 попыток. */
 function count(forms: [string, string, string], number: number): string {
   const mod10 = number % 10;
   const mod100 = number % 100;
@@ -215,8 +231,8 @@ function count(forms: [string, string, string], number: number): string {
   return `${number} ${forms[form]}`;
 }
 
-const project = argText("project", ".tmp/model-change").replace(/\/+$/, "");
 const originalIntent = argText("intent", "");
+const model = argText("model", "");
 const packageName = argText("package", "");
 const database = argText("database", "forge_verification");
 const indexPrefix = argText("index_prefix", "forge_verification_");
@@ -226,11 +242,8 @@ const insecureTls = argFlag("insecure_tls");
 // и ловится проверкой аргументов.
 const destinationArg = argText("destination", "");
 const destinationSegments = destinationArg.split("/").filter((segment) => segment !== "" && segment !== ".");
-const destinationName = project.split("/").filter((segment) => segment !== "").pop() ?? "";
 const destination =
-  destinationSegments.length > 0
-    ? destinationSegments.join("/")
-    : `models/${destinationName === "" ? "model-change" : destinationName}`;
+  destinationSegments.length > 0 ? destinationSegments.join("/") : `models/${model}`;
 
 const BRIDGE = ".zcode/workflows/forge-bridge.mjs";
 
@@ -263,8 +276,8 @@ async function call(
   return run;
 }
 
-/** Файл материала проекта из инструмента чтения: путь относительно каталога
- *  проекта, размер, контрольная сумма и содержимое. */
+/** Файл материала запуска из инструмента чтения: путь относительно рабочего
+ *  каталога запуска, размер, контрольная сумма и содержимое. */
 interface ProjectFile {
   path: string;
   size: number;
@@ -272,12 +285,104 @@ interface ProjectFile {
   content: string;
 }
 
-/** Материал проекта инструментом чтения: черновик или Данные наката.
+/** Рабочий каталог запуска — путь из ответа открытия; до открытия — пустой. */
+let project = "";
+
+/** Материал запуска инструментом чтения: черновик или Данные наката.
  *  Пустой перечень — материала нет: это результат, а не отказ. */
 async function readFiles(tool: "read_draft" | "read_apply_data"): Promise<ProjectFile[]> {
   const run = await call(tool, { project });
   const payload = JSON.parse(run.stdout) as { files: ProjectFile[] };
   return payload.files;
+}
+
+/** Ответ открытия Изменения модели — строка JSON из stdout Инструмента. */
+interface OpenedChange {
+  /** Путь рабочего каталога запуска относительно корня forge. */
+  workDir: string;
+  /** Идентификатор Изменения модели. */
+  changeId: string;
+  /** Вид Изменения модели: новое — принятых Версий модели нет, изменённое — дополняет базовую. */
+  kind: "new" | "changed";
+  /** Номер базовой Версии модели; у нового Изменения модели её нет. */
+  baseVersion?: number;
+}
+
+/** Открытие из ответа Инструмента; ответ не той формы — undefined. */
+function parseOpened(stdout: string): OpenedChange | undefined {
+  try {
+    const payload = JSON.parse(stdout) as {
+      status?: unknown;
+      workDir?: unknown;
+      changeId?: unknown;
+      kind?: unknown;
+      baseVersion?: unknown;
+    };
+    if (
+      payload.status !== "opened" ||
+      typeof payload.workDir !== "string" ||
+      payload.workDir === "" ||
+      typeof payload.changeId !== "string" ||
+      (payload.kind !== "new" && payload.kind !== "changed")
+    ) {
+      return undefined;
+    }
+    return {
+      workDir: payload.workDir,
+      changeId: payload.changeId,
+      kind: payload.kind,
+      ...(typeof payload.baseVersion === "number" ? { baseVersion: payload.baseVersion } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Ссылка на Версию модели — из ответа публикации: модель, номер и сумма манифеста. */
+interface VersionReference {
+  model: string;
+  version: number;
+  sha256: string;
+}
+
+/** Ответ публикации — строка JSON из stdout Инструмента. */
+interface PublishedVersion {
+  /** Номер опубликованной Версии модели. */
+  version: number;
+  /** Ссылка на Версию модели — её получает мост доставки и отчёт. */
+  reference: VersionReference;
+}
+
+/** Публикация из ответа Инструмента; ответ не той формы — undefined. */
+function parsePublished(stdout: string): PublishedVersion | undefined {
+  try {
+    const payload = JSON.parse(stdout) as {
+      status?: unknown;
+      version?: unknown;
+      reference?: { model?: unknown; version?: unknown; sha256?: unknown };
+    };
+    const reference = payload.reference;
+    if (
+      payload.status !== "published" ||
+      typeof payload.version !== "number" ||
+      payload.version < 1 ||
+      typeof reference?.model !== "string" ||
+      reference.version !== payload.version ||
+      typeof reference.sha256 !== "string"
+    ) {
+      return undefined;
+    }
+    return { version: payload.version, reference: { model: reference.model, version: reference.version, sha256: reference.sha256 } };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Путь лежит в каталоге или совпадает с ним — по сегментам, без «.» и пустых. */
+function isInsideDirectory(path: string, directory: string): boolean {
+  const inside = path.split("/").filter((segment) => segment !== "" && segment !== ".");
+  const root = directory.split("/").filter((segment) => segment !== "" && segment !== ".");
+  return inside.length >= root.length && root.every((segment, at) => inside[at] === segment);
 }
 
 /** Файл доставки из перечня моста: путь относительно каталога назначения с префиксом model/ или kit/. */
@@ -294,11 +399,11 @@ type DeliveryOutcome =
   | { delivered: true; files: DeliveryFile[]; removed: string[] }
   | { delivered: false; exitCode: number; reason: string };
 
-/** Доставка Модели данных и комплекта Данных наката мостом — командой deliver.
- *  Код 0 — записано и сверено мостом с ответом сервера; любой другой код —
- *  не доставлено, причина — в выводе моста. */
-async function deliver(): Promise<DeliveryOutcome> {
-  const run = await runBridge(["deliver", JSON.stringify({ project, destination })]);
+/** Доставка Модели данных и комплекта Данных наката мостом — командой deliver
+ *  по ссылке из ответа публикации. Код 0 — записано и сверено мостом с
+ *  манифестом версии; любой другой код — не доставлено, причина — в выводе моста. */
+async function deliver(reference: VersionReference): Promise<DeliveryOutcome> {
+  const run = await runBridge(["deliver", JSON.stringify({ reference, destination })]);
   if (run.exitCode !== 0) {
     const cause = tail(`${run.stdout}\n${run.stderr}`, 2000);
     return { delivered: false, exitCode: run.exitCode, reason: cause === "" ? "мост не назвал причину" : cause };
@@ -354,18 +459,35 @@ const setupProblems: string[] = [];
 if (originalIntent === "") {
   setupProblems.push("не задано Намерение — передайте аргумент intent: что нужно получить от Модели данных.");
 }
-if (project === "" || project.startsWith("/") || project.split("/").includes("..")) {
-  setupProblems.push(`каталог проекта должен быть путём внутри forge — получено: ${project}`);
+if (model === "") {
+  setupProblems.push("не задано имя модели — передайте аргумент model: имя модели в S3.");
 }
 if (destinationArg.startsWith("/") || destinationSegments.includes("..")) {
   setupProblems.push(
     `каталог назначения должен быть относительным путём без «..» внутри рабочего каталога запуска — получено: ${destinationArg}`,
   );
 }
+
+/** Отчёт «Запуск не начался»: ни один Инструмент формирования не вызван,
+ *  каталог назначения не тронут. */
+async function blockedReport(conclusion: string): Promise<WorkflowReport> {
+  const blocked: WorkflowReport = {
+    conclusion: `Запуск не начался: ${conclusion}`,
+    findings: [],
+    verified: [],
+    notCovered: ["всё: запуск остановлен до формирования черновика"],
+    delivery: { destination, delivered: false, model: 0, kit: 0, reason: "" },
+  };
+  await artifact.markdown("report", `# Запуск не начался\n\n${blocked.conclusion}\n`, {
+    title: "Отчёт запуска",
+    primary: true,
+  });
+  return blocked;
+}
+
 if (setupProblems.length === 0) {
   // Назначение проверяется до всякой работы — командой inspect моста: доставка в
-  // корень модуля buf невозможна, а запуск в forge с проектом models/<имя> даёт
-  // умолчание назначения, равное самому проекту.
+  // корень модуля buf невозможна.
   try {
     const inspection = await runBridge(["inspect", destination]);
     if (inspection.exitCode !== 0) {
@@ -377,18 +499,7 @@ if (setupProblems.length === 0) {
   }
 }
 if (setupProblems.length > 0) {
-  const blocked: WorkflowReport = {
-    conclusion: `Запуск не начался: ${setupProblems.join(" ")}`,
-    findings: [],
-    verified: [],
-    notCovered: ["всё: запуск остановлен на разборе аргументов"],
-    delivery: { destination, delivered: false, model: 0, kit: 0, reason: "" },
-  };
-  await artifact.markdown("report", `# Запуск не начался\n\n${blocked.conclusion}\n`, {
-    title: "Отчёт запуска",
-    primary: true,
-  });
-  return blocked;
+  return await blockedReport(setupProblems.join(" "));
 }
 
 // Намерение меняет только тот, кто его задал, — на стоп-знаке 1, в том же запуске.
@@ -466,8 +577,8 @@ const FORMATION_TOOL_CONTRACT = [
     "buf.yaml — модуль создан, proto/**/model.proto — Сущности, Атрибуты, перечисления. В доработке добавляй только недостающее.",
   "",
   "ПРИМЕР — образец вызовов для другого Намерения; вызовы этого запуска — свои, по Намерению задания. " +
-  "<проект> — каталог проекта из задания. Намерение примера: «Покупатель: имя, дата рождения, заметка. " +
-  "Заказ: Покупатель, статус (новое, оплачено, отменено), заметка, время создания. Категория: родительская Категория».",
+    "<проект> — каталог проекта из задания. Намерение примера: «Покупатель: имя, дата рождения, заметка. " +
+    "Заказ: Покупатель, статус (новое, оплачено, отменено), заметка, время создания. Категория: родительская Категория».",
   "  Новая модель начинается с model_init, пакет из задания:",
   `  node ${BRIDGE} call model_init '{"project": "<проект>", "package": "${examplePackage}"}'`,
   "  далее:",
@@ -519,8 +630,7 @@ const trace: StepRecord[] = [];
 const verified: string[] = [];
 const verifiedLabels: string[] = [];
 const notCovered: string[] = [
-  "ветка, коммит и слияние — вне процесса: их выполняет оператор или система, ведущая процесс",
-  "ветка и вид черновика не проверялись: процесс не обращается к git",
+  "коммит и слияние у проекта-потребителя — вне процесса: решает сам проект",
   "Сверка 2 для OpenSearch статическая: штатного dry-run у цели нет",
   "возобновление остановленного запуска подставляет записанные результаты: свежая подготовка, Накат и Сверка 3 — только новым запуском",
 ];
@@ -612,8 +722,26 @@ let verifyPgLine: string = "Сверка 3 по цели postgresql в этом 
 let verifyOsLine: string = "Сверка 3 по цели opensearch в этом запуске не выполнялась.";
 // Проверочную базу данных тронули в этом запуске — очистка в конце обязательна.
 let verificationTouched: boolean = false;
+// Открытие Изменения модели: вид, базовая Версия модели, идентификатор.
+let changeId: string = "";
+let changeKind: "new" | "changed" = "new";
+let baseVersion: number | undefined = undefined;
+// Рабочий каталог запуска открыт — в конце запуска убирается.
+let workDirOpened: boolean = false;
+// Убран ли рабочий каталог запуска: true — убран, false — не убран, undefined — не открывался.
+let workDirCleaned: boolean | undefined = undefined;
+// Публикация: номер Версии модели и ссылка — мосту доставки и в отчёт.
+let publishedVersion: number | undefined = undefined;
+let publishedReference: VersionReference | undefined = undefined;
+// Что сказали согласующие — дословно, для принятого исхода.
+let acceptedStatement: string = "";
+// Материал стоп-знаков — доставленное сверяется с ним.
+let draftListing: ProjectFile[] = [];
+let applyListing: ProjectFile[] = [];
 // Доставка: состояние к отчёту — до принятия каталог назначения процесс не трогает.
 let deliveryState: DeliveryState = { destination, delivered: false, model: 0, kit: 0, reason: "" };
+// До формирования дошёл запуск или остановился на старте.
+let started: boolean = false;
 
 try {
   phase("Проверить условия запуска");
@@ -623,447 +751,473 @@ try {
     insecure_tls: insecureTls,
   });
   log("Доступность Проверочной базы данных проверена инструментом verification_database_ping");
-
   if (pingRun.exitCode !== 0) {
-    reason =
-      `Запуск не начался: Проверочная база данных недоступна.\n${tail(pingRun.stderr, 2000)}\n` +
-      "Поднимите службы окружения задачей mise run env-up. Если причина — самоподписанный сертификат OpenSearch, " +
-      "аргумент запуска insecure_tls=true отключает проверку сертификата: это исключение из решения 15 ADR о Сверке, " +
-      "и оно требует согласия вызвавшего.";
-  } else {
-    for (let round = 0; round < ROUND_CAP; round++) {
-      phase("Шаг 1. Сформировать черновик из Намерения");
-      log(round === 0 ? `Попытка ${attempt}: исходное формирование` : `Попытка ${attempt}: доработка`);
-      const formed = await analyst.ask<FormationResult>(formationAsk(rework));
-      formationSummary = formed.summary;
-      note(
-        attempt,
-        "Формирование модели",
-        formed.refusal !== ""
-          ? "Аналитик отказался"
-          : formed.changed
-            ? `черновик изменён (вызовов: ${formed.commands.length})`
-            : "по Намерению добавить нечего",
+    return await blockedReport(
+      `Проверочная база данных недоступна.\n${tail(pingRun.stderr, 2000)}\n` +
+        "Поднимите службы окружения задачей mise run env-up. Если причина — самоподписанный сертификат OpenSearch, " +
+        "аргумент запуска insecure_tls=true отключает проверку сертификата: это исключение из решения 15 ADR о Сверке, " +
+        "и оно требует согласия вызвавшего.",
+    );
+  }
+
+  phase("Открыть Изменение модели");
+  const openRun = await call("model_versioning_open", { model });
+  if (openRun.exitCode !== 0) {
+    return await blockedReport(
+      `Изменение модели не открыто — ${tail(openRun.stderr, 2000) === "" ? `код ${openRun.exitCode}` : tail(openRun.stderr, 2000)}`,
+    );
+  }
+  const opened = parseOpened(openRun.stdout);
+  if (opened === undefined) {
+    return await blockedReport(`открытие Изменения модели не назвало рабочий каталог — ${tail(openRun.stdout, 2000)}`);
+  }
+  project = opened.workDir;
+  changeId = opened.changeId;
+  changeKind = opened.kind;
+  baseVersion = opened.baseVersion;
+  workDirOpened = true;
+  verifiedLatest("Открытие Изменения модели", "инструмент model_versioning_open", openRun.exitCode);
+  note(
+    attempt,
+    "Открытие Изменения модели",
+    changeKind === "changed"
+      ? `вид: изменённое, базовая Версия модели ${baseVersion}`
+      : "вид: новое",
+  );
+
+  // Назначение не пересекается с рабочим каталогом: доставка внутрь рабочего
+  // каталога мешала бы его очистке. Отказ — до всякой работы, каталог убирается.
+  if (isInsideDirectory(destination, project)) {
+    const cleaned = await call("model_versioning_clean", { project });
+    note(
+      attempt,
+      "Очистка рабочего каталога",
+      cleaned.exitCode === 0 ? "рабочий каталог убран" : `код ${cleaned.exitCode}`,
+    );
+    workDirOpened = false;
+    workDirCleaned = cleaned.exitCode === 0;
+    return await blockedReport(
+      `каталог назначения ${destination} совпадает с рабочим каталогом запуска или лежит внутри него — задайте другой destination.` +
+        (cleaned.exitCode === 0 ? "" : ` Рабочий каталог не убран — ${tail(cleaned.stderr, 500)}`),
+    );
+  }
+
+  started = true;
+  for (let round = 0; round < ROUND_CAP; round++) {
+    phase("Шаг 1. Сформировать черновик из Намерения");
+    log(round === 0 ? `Попытка ${attempt}: исходное формирование` : `Попытка ${attempt}: доработка`);
+    const formed = await analyst.ask<FormationResult>(formationAsk(rework));
+    formationSummary = formed.summary;
+    note(
+      attempt,
+      "Формирование модели",
+      formed.refusal !== ""
+        ? "Аналитик отказался"
+        : formed.changed
+          ? `черновик изменён (вызовов: ${formed.commands.length})`
+          : "по Намерению добавить нечего",
+    );
+    if (formed.refusal !== "") {
+      reason = `Не доведено: Аналитик не смог сформировать черновик. ${formed.refusal}`;
+      break;
+    }
+
+    phase("Шаг 1. Сверка 1 — проверить черновик");
+    let check1 = await call("model_check", { project });
+    note(attempt, "Сверка 1", check1.exitCode === 0 ? "нарушений нет" : `код ${check1.exitCode}`);
+    for (let fix = 0; fix < ROUND_CAP && check1.exitCode === 1; fix++) {
+      if (attempt + 1 > maxAttempts) break;
+      attempt += 1;
+      rework = `${rework === "" ? "" : `${rework}\n`}Сверка 1 не прошла — черновик исправлен: ${tail(check1.stderr, 1500)}`;
+      reworkByAgent = true;
+      await analyst.ask(
+        `Сверка 1 не прошла. Исправь черновик инструментами формирования по MCP — в пределах Намерения.\n${tail(check1.stderr, 4000)}`,
       );
-      if (formed.refusal !== "") {
-        reason = `Не доведено: Аналитик не смог сформировать черновик. ${formed.refusal}`;
-        break;
-      }
-
-      phase("Шаг 1. Сверка 1 — проверить черновик");
-      let check1 = await call("model_check", { project });
-      note(attempt, "Сверка 1", check1.exitCode === 0 ? "нарушений нет" : `код ${check1.exitCode}`);
-      for (let fix = 0; fix < ROUND_CAP && check1.exitCode === 1; fix++) {
-        if (attempt + 1 > maxAttempts) break;
-        attempt += 1;
-        rework = `${rework === "" ? "" : `${rework}\n`}Сверка 1 не прошла — черновик исправлен: ${tail(check1.stderr, 1500)}`;
-        reworkByAgent = true;
-        await analyst.ask(
-          `Сверка 1 не прошла. Исправь черновик инструментами формирования по MCP — в пределах Намерения.\n${tail(check1.stderr, 4000)}`,
-        );
-        check1 = await call("model_check", { project });
-        note(attempt, "Сверка 1", check1.exitCode === 0 ? "нарушений нет после исправления" : `код ${check1.exitCode}`);
-      }
-      verifiedLatest("Сверка 1", "инструмент model_check", check1.exitCode);
-      if (check1.exitCode !== 0) {
-        if (check1.exitCode === 2) {
-          reason = `Сверка 1 не смогла выполниться — ошибка окружения.\n${tail(check1.stderr, 2000)}`;
-        } else if (attempt + 1 > maxAttempts) {
-          reason = `Не доведено: гейт закрыт — автоматические доработки израсходовали ${count(["попытку", "попытки", "попыток"], maxAttempts)}, Сверка 1 не проходит.\n${tail(check1.stderr, 2000)}`;
-        } else {
-          reason = `Не доведено: Сверка 1 не проходит.\n${tail(check1.stderr, 2000)}`;
-        }
-        break;
-      }
-
-      // Сверка 1 проходит и на пустом каталоге: без модуля показывать нечего.
-      const draftListing = await readFiles("read_draft");
-      if (!draftListing.some((item) => item.path === "buf.yaml")) {
-        reason = "Не доведено: Аналитик не создал модуль модели — инструмент read_draft не вернул buf.yaml.";
-        break;
-      }
-      // Черновик вызывающему показывает содержимое инструмента чтения, а не путь от субагента.
-      const protoFiles = draftListing.filter((item) => item.path.startsWith("proto/") && item.path.endsWith("model.proto"));
-      draftPath = protoFiles.length > 0 ? `${project}/${protoFiles[0].path}` : "";
-      const draftDigest = protoFiles.map((item) => item.content).join("\n");
-      if (draftPath !== "") {
-        try {
-          await artifact.markdown(
-            "draft",
-            `${protoFiles.map((item) => `## ${project}/${item.path}\n\n\`\`\`proto\n${item.content}\n\`\`\``).join("\n\n")}\n`,
-            { title: "Черновик Модели данных" },
-          );
-        } catch {
-          notCovered.push("черновик не опубликован: артефакт draft не создан");
-        }
-      }
-
-      // Что черновик менялся после прошлого показа — вызвавший видит причину.
-      // Тип аннотирован: без аннотации вывод по потоку управления замыкается через ответ стоп-знака.
-      const reworkLine: string =
-        rework === ""
-          ? ""
-          : `Черновик дорабатывался с прошлого показа: ${reworkByAgent ? "доработку начал LLM-агент без решения человека — вызвавшему стоит проверить, что она в пределах Намерения" : "доработку попросил вызвавший"}. Причина доработки:\n${rework}\n`;
-
-      phase("Стоп-знак 1. Показать черновик вызвавшему");
-      const first = await stopOne.ask<StopDecision>(
-        `Стоп-знак 1 — попытка ${attempt}. ` +
-          (formed.changed
-            ? "Черновик изменён вызовами Инструментов формирования по MCP и прошёл Сверку 1."
-            : "Черновик в этот раз не менялся — в черновике уже есть всё, что Аналитик выводит из Намерения; Сверка 1 пройдена.") +
-          `\nЧто делал Аналитик в этот раз: ${formationSummary}\n` +
-          `Вызовы Аналитика в этот раз (${formed.commands.length}):\n${tail(formed.commands.join("\n"), 3000)}\n` +
-          `Покажи вызвавшему прото — то, что получилось из Намерения. Прото черновика вернул инструмент read_draft` +
-          `${draftPath === "" ? "" : ` (главный — ${draftPath})`}:\n${tail(draftDigest, 12000)}\n` +
-          `Изложи их перечнем: Сущности с Атрибутами, перечисления со значениями, ссылки.\n` +
-          `${reworkLine}Намерение: ${intent}\n${decisionRule(true)}`,
-      );
-      note(attempt, "Стоп-знак 1", choiceLabel(first));
-      if (first.choice === "stop" || first.decider === "nobody") {
-        reason =
-          first.decider === "nobody"
-            ? `Не доведено: на стоп-знаке 1 ответа не получено — запуск прекращён. ${first.feedback}`
-            : `Не доведено: вызвавший прекратил запуск на стоп-знаке 1. ${first.feedback}`;
-        break;
-      }
-      if (first.choice === "rework") {
-        if (first.feedback === "") {
-          reason = "Не доведено: на стоп-знаке 1 вызвавший попросил доработать, не сказав что изменить.";
-          break;
-        }
-        // Доработка по решению человека попытку не меняет; решение LLM-агента — автоматическая доработка.
-        if (first.decider !== "human") attempt += 1;
-        if (attempt > maxAttempts) {
-          reason = `Не доведено: гейт закрыт — LLM-агент израсходовал ${count(["попытку", "попытки", "попыток"], maxAttempts)} на доработки.`;
-          break;
-        }
-        // Смысл меняет только тот, кто задал Намерение, — здесь, на первом стоп-знаке.
-        if (first.amendedIntent !== "") intent = first.amendedIntent;
-        reworkByAgent = first.decider !== "human";
-        rework = first.feedback;
-        continue;
-      }
-      rework = "";
-      reworkByAgent = false;
-
-      phase("Шаг 1. Вывести данные наката");
-      const output = await call("model_apply_data_output", { project });
-      note(attempt, "Вывод данных наката", output.exitCode === 0 ? "данные наката выведены" : `код ${output.exitCode}`);
-      verifiedLatest("Вывод данных наката", "инструмент model_apply_data_output", output.exitCode);
-      if (output.exitCode !== 0) {
-        if (output.exitCode === 2) {
-          reason = `Не доведено: вывод данных наката не смог выполниться — ошибка окружения.\n${tail(output.stderr, 2000)}`;
-          break;
-        }
-        if (attempt + 1 > maxAttempts) {
-          reason = `Не доведено: гейт закрыт — автоматические доработки израсходовали ${count(["попытку", "попытки", "попыток"], maxAttempts)}, вывод данных наката отказывает.\n${tail(output.stderr, 2000)}`;
-          break;
-        }
-        attempt += 1;
-        rework = `Вывод данных наката отказал — черновик нужно исправить: ${tail(output.stderr, 1500)}`;
-        reworkByAgent = true;
-        continue;
-      }
-      const applyListing = await readFiles("read_apply_data");
-      const rootChangelog = applyListing.find((item) => item.path === "apply-data/changelogs/root-changelog.xml");
-      if (rootChangelog === undefined) {
-        reason = "Не доведено: черновик пуст — в модели нет Сущностей, выводить нечего.";
-        break;
-      }
-      // Стоп-знаки 2 и 3 получают данные наката этим же дайджестом — чтения каталога субагентом нет.
-      const applyDigest = `${applyListing.map((item) => `## ${project}/${item.path}\n\n${item.content}`).join("\n\n")}\n`;
-      try {
-        await artifact.markdown(
-          "changelog",
-          `## ${project}/apply-data/changelogs/root-changelog.xml\n\n\`\`\`xml\n${rootChangelog.content}\n\`\`\`\n`,
-          { title: "Данные наката: корневой changelog" },
-        );
-        // Один артефакт на вид: changeset-файлы публикуются содержимым одним артефактом.
-        const sqlFiles = applyListing.filter(
-          (item) => item.path.startsWith("apply-data/changelogs/objects/") && item.path.endsWith(".sql"),
-        );
-        if (sqlFiles.length === 0) {
-          notCovered.push("changeset-файлы не опубликованы: их нет в ответе read_apply_data");
-        } else {
-          await artifact.markdown(
-            "changelog-objects",
-            `${sqlFiles.map((item) => `## ${project}/${item.path}\n\n\`\`\`sql\n${item.content}\n\`\`\``).join("\n\n")}\n`,
-            { title: `Данные наката: changeset-файлы (${sqlFiles.length})` },
-          );
-        }
-      } catch {
-        notCovered.push("данные наката не опубликованы: артефакты не созданы");
-      }
-
-      phase("Шаг 2. Подготовить Проверочную базу данных");
-      verificationTouched = true;
-      const prepared = await call("verification_database_prepare", {
-        database,
-        index_prefix: indexPrefix,
-        insecure_tls: insecureTls,
-      });
-      note(attempt, "Подготовка Проверочной базы данных", prepared.exitCode === 0 ? "пустая база готова" : `код ${prepared.exitCode}`);
-      verifiedLatest("Подготовка Проверочной базы данных", "инструмент verification_database_prepare", prepared.exitCode);
-      if (prepared.exitCode !== 0) {
-        reason = `Не доведено: Проверочную базу данных не удалось подготовить.\n${tail(prepared.stderr, 2000)}`;
-        break;
-      }
-
-      phase("Шаг 2. Сверка 2 — проверить применимость данных наката");
-      const check2 = await call(
-        "model_apply_data_check",
-        { project, database, index_prefix: indexPrefix, insecure_tls: insecureTls },
-        { timeoutMs: LIQUIBASE_TIMEOUT_MS },
-      );
-      const check2Passed = check2.exitCode === 0;
-      note(attempt, "Сверка 2", check2Passed ? "данные наката применимы" : `код ${check2.exitCode}`);
-      verifiedLatest("Сверка 2", "инструмент model_apply_data_check", check2.exitCode);
-      if (check2.exitCode === 2) {
-        reason = `Не доведено: Сверка 2 не смогла выполниться.\n${tail(check2.stderr, 2000)}`;
-        break;
-      }
-
-      phase("Стоп-знак 2. Показать результат Сверки 2 и данные наката");
-      const second = await stopTwo.ask<StopDecision>(
-        `Стоп-знак 2 — попытка ${attempt}. Данные наката выведены; Сверка 2 ${check2Passed ? "пройдена" : "НЕ пройдена"}.\n` +
-          `${reworkLine}` +
-          `Покажи вызвавшему результат Сверки 2 — что будет применено:\n${tail(check2.stdout, 8000)}\n` +
-          `${check2Passed ? "" : `Причины отказа:\n${tail(check2.stderr, 4000)}\n`}` +
-          `И сами данные наката — корневой changelog, файлы changeset и Index JSON — их вернул инструмент read_apply_data:\n${tail(applyDigest, 12000)}\nИзложи их. ` +
-          `Для OpenSearch проверка статическая: Index JSON разбирается и цель пуста, штатного dry-run у цели нет.\n` +
-          `Намерение: ${intent}\n${decisionRule(false)}`,
-      );
-      note(attempt, "Стоп-знак 2", choiceLabel(second));
-      if (second.choice === "stop" || second.decider === "nobody") {
-        reason =
-          second.decider === "nobody"
-            ? `Не доведено: на стоп-знаке 2 ответа не получено — запуск прекращён. ${second.feedback}`
-            : `Не доведено: вызвавший прекратил запуск на стоп-знаке 2. ${second.feedback}`;
-        break;
-      }
-      if (second.choice === "rework") {
-        if (second.feedback === "") {
-          reason = "Не доведено: на стоп-знаке 2 вызвавший попросил доработать, не сказав что изменить.";
-          break;
-        }
-        if (second.decider !== "human") attempt += 1;
-        if (attempt > maxAttempts) {
-          reason = `Не доведено: гейт закрыт — LLM-агент израсходовал ${count(["попытку", "попытки", "попыток"], maxAttempts)} на доработки.`;
-          break;
-        }
-        // Намерение на втором стоп-знаке не меняется: поправить его можно было на первом.
-        reworkByAgent = second.decider !== "human";
-        rework = second.feedback;
-        continue;
-      }
-
-      phase("Шаг 2. Накат — применить данные наката ко всем целям");
-      // Гейт перед Накатом: номер попытки не больше i. Каждый инкремент попытки выше
-      // уже стоит за гейтом — проверка остаётся защитой от обхода.
-      if (attempt > maxAttempts) {
-        reason = `Не доведено: гейт закрыт — номер попытки ${attempt} больше ${maxAttempts}.`;
-        break;
-      }
-      const applied = await call(
-        "verification_database_apply",
-        { project, database, index_prefix: indexPrefix, insecure_tls: insecureTls },
-        { timeoutMs: LIQUIBASE_TIMEOUT_MS },
-      );
-      note(attempt, "Накат", applied.exitCode === 0 ? "данные наката применены ко всем целям" : `код ${applied.exitCode}`);
-      verifiedLatest("Накат", "инструмент verification_database_apply", applied.exitCode);
-      if (applied.exitCode !== 0) {
-        reason = `Не доведено: Накат не удался.\n${tail(applied.stderr, 2000)}`;
-        break;
-      }
-
-      phase("Шаг 3. Сверка 3 — сравнить Модель из базы данных с черновиком");
-      // Нужны обе цели: до шага 4 процесс доходит, только когда прошли все.
-      const [verifyPg, verifyOs] = await Promise.all([
-        call("model_db_verify", { project, target: "postgresql", database }),
-        call("model_db_verify", { project, target: "opensearch", index_prefix: indexPrefix, insecure_tls: insecureTls }),
-      ]);
-      verifyPgLine = `цель postgresql — код ${verifyPg.exitCode}: ${tail(verifyPg.stdout, 4000)}`;
-      verifyOsLine = `цель opensearch — код ${verifyOs.exitCode}: ${tail(verifyOs.stdout, 4000)}`;
-      note(attempt, "Сверка 3", `postgresql: код ${verifyPg.exitCode}; opensearch: код ${verifyOs.exitCode}`);
-      verifiedLatest("Сверка 3, postgresql", "инструмент model_db_verify (postgresql)", verifyPg.exitCode);
-      verifiedLatest("Сверка 3, opensearch", "инструмент model_db_verify (opensearch)", verifyOs.exitCode);
-
-      // Пройдена — только код 0 по обеим целям; любой код вне 0 и 1 — сбой исполнения.
-      const passed = verifyPg.exitCode === 0 && verifyOs.exitCode === 0;
-      const executionFailure =
-        (verifyPg.exitCode !== 0 && verifyPg.exitCode !== 1) || (verifyOs.exitCode !== 0 && verifyOs.exitCode !== 1);
-      if (!passed && executionFailure) {
-        reason = `Не доведено: Сверка 3 не смогла выполниться — ошибка исполнения.\n${tail(`${verifyPg.stderr}${verifyOs.stderr}`, 2000)}`;
-        break;
-      }
-      if (!passed) {
-        // Расхождение возвращает к шагу 1 — автоматической доработкой.
-        findings.length = 0;
-        const reports: [string, string][] = [
-          ["postgresql", verifyPg.stdout],
-          ["opensearch", verifyOs.stdout],
-        ];
-        for (const [target, text] of reports) {
-          for (const line of text.split("\n")) {
-            if (line === "" || line.startsWith("Цель ") || findings.length >= FINDING_CAP) continue;
-            const finding: Finding = {
-              where: `Сверка 3, ${target}, попытка ${attempt}`,
-              what: line,
-              evidence: `инструмент model_db_verify (${target}): код 1`,
-              status: "verified",
-              severity: "high",
-            };
-            findings.push(finding);
-            report(finding);
-          }
-        }
-        if (attempt + 1 > maxAttempts) {
-          reason = `Не доведено: гейт закрыт — автоматические доработки израсходовали ${count(["попытку", "попытки", "попыток"], maxAttempts)}, Сверка 3 расходится.\n${verifyPgLine}\n${verifyOsLine}`;
-          break;
-        }
-        attempt += 1;
-        rework = `Сверка 3 нашла расхождения — в базе данных получилось не то, что описано в черновике. Разберись и исправь черновик инструментами формирования по MCP — в пределах Намерения.\n${verifyPgLine}\n${verifyOsLine}`;
-        reworkByAgent = true;
-        continue;
-      }
-      if (findings.length > 0) {
-        // Прежние расхождения опубликованы по мере — отметка, что они устранены.
-        const resolved: Finding = {
-          where: `Сверка 3, попытка ${attempt}`,
-          what: "Расхождения прежних попыток устранены: Модель из базы данных равна черновику.",
-          evidence: "инструмент model_db_verify: код 0 по обеим целям",
-          status: "verified",
-          severity: "low",
-        };
-        report(resolved);
-        findings.length = 0;
-      }
-      notCovered.push("Сверка 3 по цели opensearch не выражает перечисления, ссылки и обязательность — они подтверждены только целью postgresql");
-
-      phase("Стоп-знак 3. Передать пакет на согласование");
-      const approval = await stopThree.ask<PartyVerdict>(
-        `Стоп-знак 3 — согласование Изменения модели. Сверка 3 пройдена по обеим целям: в Проверочной базе данных получилось то, что описано в черновике.\n` +
-          `Пакет для согласования:\n` +
-          `1. Вид черновика не определён: процесс не читает main и не сравнивает с базовой версией — вид назовёт вызвавший, если он его знает.\n` +
-          `2. Результат Сверки 3: ${verifyPgLine}; ${verifyOsLine}.\n` +
-          `3. Данные наката — их вернул инструмент read_apply_data:\n${tail(applyDigest, 12000)}\nПеречисли их.\n` +
-          `4. Черновик — прото вернул инструмент read_draft:\n${tail(draftDigest, 12000)}\n` +
-          `5. После принятия Модель данных и комплект Данных наката доставляются в каталог ${destination} рабочего каталога запуска: model/ и kit/.\n` +
-          `Намерение: ${intent}\n` +
-          `Решение принимают люди — Бизнес и Разработка: для принятия нужны оба, отказ любого — отклонено. ` +
-          "Вызови инструмент `escalate`: в `context` положи пакет, в `question` задай один вопрос — как решила каждая из сторон: Бизнес и Разработка; " +
-          "попроси, чтобы ответ назвал каждую сторону и был записан по строке на сторону. " +
-          `Вызвавший только передаёт решение людей. LLM-агент, в том числе ты, стороной согласования не является: не решай сам и не заменяй ответ людей своим. ` +
-          "Если ответа за сторону нет — поставь для неё «unknown» и не выдумывай. Если `escalate` вернул status «refused» или недоступен — поставь «unknown» для обеих сторон.",
-      );
-      // Вердикт вычисляет сценарий: принято — только когда обе стороны приняли и решение записано словами.
-      const bothAccepted =
-        approval.business === "accepted" && approval.development === "accepted" && approval.statements.length >= 2;
-      const anyRejected = approval.business === "rejected" || approval.development === "rejected";
-      const unknownSides = [
-        approval.business === "unknown" ? "Бизнеса" : "",
-        approval.development === "unknown" ? "Разработки" : "",
-      ].filter((side) => side !== "");
-      const spoken = approval.statements.join(" ").trim();
-      const verbatim = spoken === "" ? "" : /[.!?]$/.test(spoken) ? `${spoken} ` : `${spoken}. `;
-      note(attempt, "Стоп-знак 3", `Бизнес: ${verdictLabel(approval.business)}; Разработка: ${verdictLabel(approval.development)}`);
-
-      if (bothAccepted) {
-        // Согласование могло ждать долго, и черновик за это время могли поменять:
-        // решение людей проверяется на свежем результате — Сверка 3 повторяется.
-        phase("Проверить, что черновик не изменился за время согласования");
-        const [againPg, againOs] = await Promise.all([
-          call("model_db_verify", { project, target: "postgresql", database }),
-          call("model_db_verify", { project, target: "opensearch", index_prefix: indexPrefix, insecure_tls: insecureTls }),
-        ]);
-        verifiedLatest("Сверка 3 после согласования, postgresql", "инструмент model_db_verify (postgresql)", againPg.exitCode);
-        verifiedLatest("Сверка 3 после согласования, opensearch", "инструмент model_db_verify (opensearch)", againOs.exitCode);
-        if (againPg.exitCode !== 0 || againOs.exitCode !== 0) {
-          reason =
-            "Не доведено: черновик изменился за время согласования — люди приняли изменение по другому черновику. " +
-            `Запустите снова.\npostgresql: ${tail(againPg.stdout, 2000)}\nopensearch: ${tail(againOs.stdout, 2000)}`;
-          break;
-        }
-
-        // Доставляется принятое: Модель данных и комплект Данных наката — мостом.
-        // Успех — только доставленный и свереный комплект.
-        phase("Доставить принятое Изменение модели в проект");
-        deliveryState = { destination, delivered: false, model: 0, kit: 0, reason: "доставка не завершилась — сбой сценария" };
-        const delivery = await deliver();
-        if (!delivery.delivered) {
-          const why = `код ${delivery.exitCode}: ${delivery.reason}`;
-          deliveryState = { destination, delivered: false, model: 0, kit: 0, reason: why };
-          note(attempt, "Доставка в проект", `не доставлено, код ${delivery.exitCode}`);
-          verifiedLatest("Доставка в проект", `мост deliver в ${destination}`, delivery.exitCode);
-          reason =
-            `Не доведено: Изменение модели принято, но Модель данных и комплект Данных наката не доставлены в ${destination} — ${why}\n` +
-            "Черновик и Данные наката остались в forge; устранив причину, запустите снова — принятие и доставка в одном запуске.";
-          break;
-        }
-
-        // Доставленное равно показанному: суммы сверяются с ответами инструментов
-        // чтения на стоп-знаках — иначе люди приняли изменение по другому материалу.
-        const mismatches = deliveryMismatches(delivery.files, draftListing, applyListing);
-        const inModel = delivery.files.filter((file) => file.source === "model").length;
-        const inKit = delivery.files.length - inModel;
-        deliveryState = { destination, delivered: mismatches.length === 0, model: inModel, kit: inKit, reason: "" };
-        verifiedLatest("Доставка в проект", `мост deliver в ${destination}`, 0);
-        note(
-          attempt,
-          "Доставка в проект",
-          `${count(["файл", "файла", "файлов"], delivery.files.length)} в ${destination}${mismatches.length === 0 ? "" : ", расхождение с показанным"}`,
-        );
-        if (mismatches.length > 0) {
-          deliveryState = { ...deliveryState, reason: "доставленное разошлось с материалом стоп-знаков" };
-          for (const what of mismatches) {
-            const finding: Finding = {
-              where: `Доставка в ${destination}, попытка ${attempt}`,
-              what,
-              evidence: "мост deliver: код 0; сверка сумм с ответами read_draft и read_apply_data",
-              status: "verified",
-              severity: "high",
-            };
-            findings.push(finding);
-            report(finding);
-          }
-          reason =
-            `Не доведено: Изменение модели принято, но доставленное в ${destination} разошлось с материалом стоп-знаков — люди приняли изменение по другому материалу.\n` +
-            `${mismatches.slice(0, FINDING_CAP).join("\n")}\nЗапустите снова.`;
-          break;
-        }
-
-        // Карточка инструкции комплекта — независимая от моста проверка, что файл
-        // есть в проекте: она читает рабочий каталог запуска.
-        let kitCardPublished = true;
-        try {
-          await artifact.file("kit", `${destination}/kit/README.md`, { title: "Комплект Данных наката — инструкция" });
-        } catch {
-          kitCardPublished = false;
-        }
-        if (!kitCardPublished) {
-          deliveryState = { ...deliveryState, delivered: false, reason: "карточка инструкции комплекта не опубликована" };
-          reason =
-            `Не доведено: Изменение модели принято и комплект записан в ${destination}, но карточка инструкции комплекта не опубликована — файла нет в каталоге назначения.`;
-          break;
-        }
-
-        notCovered.push("накат комплекта в настоящую базу данных — вне процесса: комплект проверен Накатом только в Проверочной базе данных");
-        outcome = "accepted";
-        reason =
-          `${verbatim}Модель данных и комплект Данных наката доставлены в ${destination}. ` +
-          "Коммит и слияние — вне процесса: их выполняет оператор или система, ведущая процесс.";
-      } else if (anyRejected) {
-        outcome = "rejected";
-        reason = `${verbatim}Черновик остаётся как есть.`;
-      } else if (unknownSides.length > 0) {
-        reason = `Не доведено: не получено решение ${unknownSides.join(" и ")}. ${spoken}`;
+      check1 = await call("model_check", { project });
+      note(attempt, "Сверка 1", check1.exitCode === 0 ? "нарушений нет после исправления" : `код ${check1.exitCode}`);
+    }
+    verifiedLatest("Сверка 1", "инструмент model_check", check1.exitCode);
+    if (check1.exitCode !== 0) {
+      if (check1.exitCode === 2) {
+        reason = `Не доведено: Сверка 1 не смогла выполниться — ошибка окружения.\n${tail(check1.stderr, 2000)}`;
+      } else if (attempt + 1 > maxAttempts) {
+        reason = `Не доведено: гейт закрыт — автоматические доработки израсходовали ${count(["попытку", "попытки", "попыток"], maxAttempts)}, Сверка 1 не проходит.\n${tail(check1.stderr, 2000)}`;
       } else {
-        reason = `Не доведено: обе стороны сообщили о принятии, но решение не записано словами — по строке на сторону. ${spoken}`;
+        reason = `Не доведено: Сверка 1 не проходит.\n${tail(check1.stderr, 2000)}`;
       }
       break;
     }
+
+    // Сверка 1 проходит и на пустом каталоге: без модуля показывать нечего.
+    draftListing = await readFiles("read_draft");
+    if (!draftListing.some((item) => item.path === "buf.yaml")) {
+      reason = "Не доведено: Аналитик не создал модуль модели — инструмент read_draft не вернул buf.yaml.";
+      break;
+    }
+
+    // Запись черновика — Сверка 1 прошла: материал стоп-знака 1 равен записанному в S3.
+    const savedFirst = await call("model_versioning_save", { project });
+    note(attempt, "Запись черновика", savedFirst.exitCode === 0 ? "черновик записан в S3" : `код ${savedFirst.exitCode}`);
+    verifiedLatest("Запись черновика после Сверки 1", "инструмент model_versioning_save", savedFirst.exitCode);
+    if (savedFirst.exitCode !== 0) {
+      reason = `Не доведено: черновик не записан — инструмент model_versioning_save отказал.\n${tail(savedFirst.stderr, 2000)}`;
+      break;
+    }
+
+    // Черновик вызывающему показывает содержимое инструмента чтения, а не путь от субагента.
+    const protoFiles = draftListing.filter((item) => item.path.startsWith("proto/") && item.path.endsWith("model.proto"));
+    draftPath = protoFiles.length > 0 ? `${project}/${protoFiles[0].path}` : "";
+    const draftDigest = protoFiles.map((item) => item.content).join("\n");
+    if (draftPath !== "") {
+      try {
+        await artifact.markdown(
+          "draft",
+          `${protoFiles.map((item) => `## ${project}/${item.path}\n\n\`\`\`proto\n${item.content}\n\`\`\``).join("\n\n")}\n`,
+          { title: "Черновик Модели данных" },
+        );
+      } catch {
+        notCovered.push("черновик не опубликован: артефакт draft не создан");
+      }
+    }
+
+    // Что черновик менялся после прошлого показа — вызвавший видит причину.
+    // Тип аннотирован: без аннотации вывод по потоку управления замыкается через ответ стоп-знака.
+    const reworkLine: string =
+      rework === ""
+        ? ""
+        : `Черновик дорабатывался с прошлого показа: ${reworkByAgent ? "доработку начал LLM-агент без решения человека — вызвавшему стоит проверить, что она в пределах Намерения" : "доработку попросил вызвавший"}. Причина доработки:\n${rework}\n`;
+
+    phase("Стоп-знак 1. Показать черновик вызвавшему");
+    const first = await stopOne.ask<StopDecision>(
+      `Стоп-знак 1 — попытка ${attempt}. ` +
+        (formed.changed
+          ? "Черновик изменён вызовами Инструментов формирования по MCP и прошёл Сверку 1."
+          : "Черновик в этот раз не менялся — в черновике уже есть всё, что Аналитик выводит из Намерения; Сверка 1 пройдена.") +
+        `\nЧто делал Аналитик в этот раз: ${formationSummary}\n` +
+        `Вызовы Аналитика в этот раз (${formed.commands.length}):\n${tail(formed.commands.join("\n"), 3000)}\n` +
+        `Покажи вызвавшему прото — то, что получилось из Намерения. Прото черновика вернул инструмент read_draft` +
+        `${draftPath === "" ? "" : ` (главный — ${draftPath})`}:\n${tail(draftDigest, 12000)}\n` +
+        `Изложи их перечнем: Сущности с Атрибутами, перечисления со значениями, ссылки.\n` +
+        `${reworkLine}Намерение: ${intent}\n${decisionRule(true)}`,
+    );
+    note(attempt, "Стоп-знак 1", choiceLabel(first));
+    if (first.choice === "stop" || first.decider === "nobody") {
+      reason =
+        first.decider === "nobody"
+          ? `Не доведено: на стоп-знаке 1 ответа не получено — запуск прекращён. ${first.feedback}`
+          : `Не доведено: вызвавший прекратил запуск на стоп-знаке 1. ${first.feedback}`;
+      break;
+    }
+    if (first.choice === "rework") {
+      if (first.feedback === "") {
+        reason = "Не доведено: на стоп-знаке 1 вызвавший попросил доработать, не сказав что изменить.";
+        break;
+      }
+      // Доработка по решению человека попытку не меняет; решение LLM-агента — автоматическая доработка.
+      if (first.decider !== "human") attempt += 1;
+      if (attempt > maxAttempts) {
+        reason = `Не доведено: гейт закрыт — LLM-агент израсходовал ${count(["попытку", "попытки", "попыток"], maxAttempts)} на доработки.`;
+        break;
+      }
+      // Смысл меняет только тот, кто задал Намерение, — здесь, на первом стоп-знаке.
+      if (first.amendedIntent !== "") intent = first.amendedIntent;
+      reworkByAgent = first.decider !== "human";
+      rework = first.feedback;
+      continue;
+    }
+    rework = "";
+    reworkByAgent = false;
+
+    phase("Шаг 1. Вывести данные наката");
+    const output = await call("model_apply_data_output", { project });
+    note(attempt, "Вывод данных наката", output.exitCode === 0 ? "данные наката выведены" : `код ${output.exitCode}`);
+    verifiedLatest("Вывод данных наката", "инструмент model_apply_data_output", output.exitCode);
+    if (output.exitCode !== 0) {
+      if (output.exitCode === 2) {
+        reason = `Не доведено: вывод данных наката не смог выполниться — ошибка окружения.\n${tail(output.stderr, 2000)}`;
+        break;
+      }
+      if (attempt + 1 > maxAttempts) {
+        reason = `Не доведено: гейт закрыт — автоматические доработки израсходовали ${count(["попытку", "попытки", "попыток"], maxAttempts)}, вывод данных наката отказывает.\n${tail(output.stderr, 2000)}`;
+        break;
+      }
+      attempt += 1;
+      rework = `Вывод данных наката отказал — черновик нужно исправить: ${tail(output.stderr, 1500)}`;
+      reworkByAgent = true;
+      continue;
+    }
+    applyListing = await readFiles("read_apply_data");
+    const rootChangelog = applyListing.find((item) => item.path === "apply-data/changelogs/root-changelog.xml");
+    if (rootChangelog === undefined) {
+      reason = "Не доведено: черновик пуст — в модели нет Сущностей, выводить нечего.";
+      break;
+    }
+
+    // Запись черновика — данные наката выведены: материал стоп-знака 2 равен записанному в S3.
+    const savedSecond = await call("model_versioning_save", { project });
+    note(attempt, "Запись черновика", savedSecond.exitCode === 0 ? "черновик записан в S3" : `код ${savedSecond.exitCode}`);
+    verifiedLatest("Запись черновика после вывода Данных наката", "инструмент model_versioning_save", savedSecond.exitCode);
+    if (savedSecond.exitCode !== 0) {
+      reason = `Не доведено: черновик не записан — инструмент model_versioning_save отказал.\n${tail(savedSecond.stderr, 2000)}`;
+      break;
+    }
+
+    // Стоп-знаки 2 и 3 получают данные наката этим же дайджестом — чтения каталога субагентом нет.
+    const applyDigest = `${applyListing.map((item) => `## ${project}/${item.path}\n\n${item.content}`).join("\n\n")}\n`;
+    try {
+      await artifact.markdown(
+        "changelog",
+        `## ${project}/apply-data/changelogs/root-changelog.xml\n\n\`\`\`xml\n${rootChangelog.content}\n\`\`\`\n`,
+        { title: "Данные наката: корневой changelog" },
+      );
+      // Один артефакт на вид: changeset-файлы публикуются содержимым одним артефактом.
+      const sqlFiles = applyListing.filter(
+        (item) => item.path.startsWith("apply-data/changelogs/objects/") && item.path.endsWith(".sql"),
+      );
+      if (sqlFiles.length === 0) {
+        notCovered.push("changeset-файлы не опубликованы: их нет в ответе read_apply_data");
+      } else {
+        await artifact.markdown(
+          "changelog-objects",
+          `${sqlFiles.map((item) => `## ${project}/${item.path}\n\n\`\`\`sql\n${item.content}\n\`\`\``).join("\n\n")}\n`,
+          { title: `Данные наката: changeset-файлы (${sqlFiles.length})` },
+        );
+      }
+    } catch {
+      notCovered.push("данные наката не опубликованы: артефакты не созданы");
+    }
+
+    phase("Шаг 2. Подготовить Проверочную базу данных");
+    verificationTouched = true;
+    const prepared = await call("verification_database_prepare", {
+      database,
+      index_prefix: indexPrefix,
+      insecure_tls: insecureTls,
+    });
+    note(attempt, "Подготовка Проверочной базы данных", prepared.exitCode === 0 ? "пустая база готова" : `код ${prepared.exitCode}`);
+    verifiedLatest("Подготовка Проверочной базы данных", "инструмент verification_database_prepare", prepared.exitCode);
+    if (prepared.exitCode !== 0) {
+      reason = `Не доведено: Проверочную базу данных не удалось подготовить.\n${tail(prepared.stderr, 2000)}`;
+      break;
+    }
+
+    phase("Шаг 2. Сверка 2 — проверить применимость данных наката");
+    const check2 = await call(
+      "model_apply_data_check",
+      { project, database, index_prefix: indexPrefix, insecure_tls: insecureTls },
+      { timeoutMs: LIQUIBASE_TIMEOUT_MS },
+    );
+    const check2Passed = check2.exitCode === 0;
+    note(attempt, "Сверка 2", check2Passed ? "данные наката применимы" : `код ${check2.exitCode}`);
+    verifiedLatest("Сверка 2", "инструмент model_apply_data_check", check2.exitCode);
+    if (check2.exitCode === 2) {
+      reason = `Не доведено: Сверка 2 не смогла выполниться.\n${tail(check2.stderr, 2000)}`;
+      break;
+    }
+
+    phase("Стоп-знак 2. Показать результат Сверки 2 и данные наката");
+    const second = await stopTwo.ask<StopDecision>(
+      `Стоп-знак 2 — попытка ${attempt}. Данные наката выведены; Сверка 2 ${check2Passed ? "пройдена" : "НЕ пройдена"}.\n` +
+        `${reworkLine}` +
+        `Покажи вызвавшему результат Сверки 2 — что будет применено:\n${tail(check2.stdout, 8000)}\n` +
+        `${check2Passed ? "" : `Причины отказа:\n${tail(check2.stderr, 4000)}\n`}` +
+        `И сами данные наката — корневой changelog, файлы changeset и Index JSON — их вернул инструмент read_apply_data:\n${tail(applyDigest, 12000)}\nИзложи их. ` +
+        `Для OpenSearch проверка статическая: Index JSON разбирается и цель пуста, штатного dry-run у цели нет.\n` +
+        `Намерение: ${intent}\n${decisionRule(false)}`,
+    );
+    note(attempt, "Стоп-знак 2", choiceLabel(second));
+    if (second.choice === "stop" || second.decider === "nobody") {
+      reason =
+        second.decider === "nobody"
+          ? `Не доведено: на стоп-знаке 2 ответа не получено — запуск прекращён. ${second.feedback}`
+          : `Не доведено: вызвавший прекратил запуск на стоп-знаке 2. ${second.feedback}`;
+      break;
+    }
+    if (second.choice === "rework") {
+      if (second.feedback === "") {
+        reason = "Не доведено: на стоп-знаке 2 вызвавший попросил доработать, не сказав что изменить.";
+        break;
+      }
+      if (second.decider !== "human") attempt += 1;
+      if (attempt > maxAttempts) {
+        reason = `Не доведено: гейт закрыт — LLM-агент израсходовал ${count(["попытку", "попытки", "попыток"], maxAttempts)} на доработки.`;
+        break;
+      }
+      // Намерение на втором стоп-знаке не меняется: поправить его можно было на первом.
+      reworkByAgent = second.decider !== "human";
+      rework = second.feedback;
+      continue;
+    }
+
+    phase("Шаг 2. Накат — применить данные наката ко всем целям");
+    // Гейт перед Накатом: номер попытки не больше i. Каждый инкремент попытки выше
+    // уже стоит за гейтом — проверка остаётся защитой от обхода.
+    if (attempt > maxAttempts) {
+      reason = `Не доведено: гейт закрыт — номер попытки ${attempt} больше ${maxAttempts}.`;
+      break;
+    }
+    const applied = await call(
+      "verification_database_apply",
+      { project, database, index_prefix: indexPrefix, insecure_tls: insecureTls },
+      { timeoutMs: LIQUIBASE_TIMEOUT_MS },
+    );
+    note(attempt, "Накат", applied.exitCode === 0 ? "данные наката применены ко всем целям" : `код ${applied.exitCode}`);
+    verifiedLatest("Накат", "инструмент verification_database_apply", applied.exitCode);
+    if (applied.exitCode !== 0) {
+      reason = `Не доведено: Накат не удался.\n${tail(applied.stderr, 2000)}`;
+      break;
+    }
+
+    phase("Шаг 3. Сверка 3 — сравнить Модель из базы данных с черновиком");
+    // Нужны обе цели: до принятия процесс доходит, только когда прошли все.
+    const [verifyPg, verifyOs] = await Promise.all([
+      call("model_db_verify", { project, target: "postgresql", database }),
+      call("model_db_verify", { project, target: "opensearch", index_prefix: indexPrefix, insecure_tls: insecureTls }),
+    ]);
+    verifyPgLine = `цель postgresql — код ${verifyPg.exitCode}: ${tail(verifyPg.stdout, 4000)}`;
+    verifyOsLine = `цель opensearch — код ${verifyOs.exitCode}: ${tail(verifyOs.stdout, 4000)}`;
+    note(attempt, "Сверка 3", `postgresql: код ${verifyPg.exitCode}; opensearch: код ${verifyOs.exitCode}`);
+    verifiedLatest("Сверка 3, postgresql", "инструмент model_db_verify (postgresql)", verifyPg.exitCode);
+    verifiedLatest("Сверка 3, opensearch", "инструмент model_db_verify (opensearch)", verifyOs.exitCode);
+
+    // Пройдена — только код 0 по обеим целям; любой код вне 0 и 1 — сбой исполнения.
+    const passed = verifyPg.exitCode === 0 && verifyOs.exitCode === 0;
+    const executionFailure =
+      (verifyPg.exitCode !== 0 && verifyPg.exitCode !== 1) || (verifyOs.exitCode !== 0 && verifyOs.exitCode !== 1);
+    if (!passed && executionFailure) {
+      reason = `Не доведено: Сверка 3 не смогла выполниться — ошибка исполнения.\n${tail(`${verifyPg.stderr}${verifyOs.stderr}`, 2000)}`;
+      break;
+    }
+    if (!passed) {
+      // Расхождение возвращает к шагу 1 — автоматической доработкой.
+      findings.length = 0;
+      const reports: [string, string][] = [
+        ["postgresql", verifyPg.stdout],
+        ["opensearch", verifyOs.stdout],
+      ];
+      for (const [target, text] of reports) {
+        for (const line of text.split("\n")) {
+          if (line === "" || line.startsWith("Цель ") || findings.length >= FINDING_CAP) continue;
+          const finding: Finding = {
+            where: `Сверка 3, ${target}, попытка ${attempt}`,
+            what: line,
+            evidence: `инструмент model_db_verify (${target}): код 1`,
+            status: "verified",
+            severity: "high",
+          };
+          findings.push(finding);
+          report(finding);
+        }
+      }
+      if (attempt + 1 > maxAttempts) {
+        reason = `Не доведено: гейт закрыт — автоматические доработки израсходовали ${count(["попытку", "попытки", "попыток"], maxAttempts)}, Сверка 3 расходится.\n${verifyPgLine}\n${verifyOsLine}`;
+        break;
+      }
+      attempt += 1;
+      rework = `Сверка 3 нашла расхождения — в базе данных получилось не то, что описано в черновике. Разберись и исправь черновик инструментами формирования по MCP — в пределах Намерения.\n${verifyPgLine}\n${verifyOsLine}`;
+      reworkByAgent = true;
+      continue;
+    }
+    if (findings.length > 0) {
+      // Прежние расхождения опубликованы по мере — отметка, что они устранены.
+      const resolved: Finding = {
+        where: `Сверка 3, попытка ${attempt}`,
+        what: "Расхождения прежних попыток устранены: Модель из базы данных равна черновику.",
+        evidence: "инструмент model_db_verify: код 0 по обеим целям",
+        status: "verified",
+        severity: "low",
+      };
+      report(resolved);
+      findings.length = 0;
+    }
+    notCovered.push("Сверка 3 по цели opensearch не выражает перечисления, ссылки и обязательность — они подтверждены только целью postgresql");
+
+    phase("Стоп-знак 3. Передать пакет на согласование");
+    const kindLine = changeKind === "changed" ? "изменённое" : "новое";
+    const baseLine =
+      changeKind === "changed" && baseVersion !== undefined
+        ? `базовая Версия модели ${baseVersion}`
+        : "у нового Изменения модели базовой Версии модели нет";
+    const approval = await stopThree.ask<PartyVerdict>(
+      `Стоп-знак 3 — согласование Изменения модели. Сверка 3 пройдена по обеим целям: в Проверочной базе данных получилось то, что описано в черновике.\n` +
+        `Пакет для согласования:\n` +
+        `1. Вид Изменения модели: ${kindLine}; ${baseLine}. Идентификатор Изменения модели: ${changeId}.\n` +
+        `2. Результат Сверки 3: ${verifyPgLine}; ${verifyOsLine}.\n` +
+        `3. Данные наката — их вернул инструмент read_apply_data:\n${tail(applyDigest, 12000)}\nПеречисли их.\n` +
+        `4. Черновик — прото вернул инструмент read_draft:\n${tail(draftDigest, 12000)}\n` +
+        `5. После принятия Изменение модели публикуется Версией модели в S3, и Модель данных с комплектом Данных наката доставляются в каталог ${destination} рабочего каталога запуска: model/ и kit/.\n` +
+        `Намерение: ${intent}\n` +
+        `Решение принимают люди — Бизнес и Разработка: для принятия нужны оба, отказ любого — отклонено. ` +
+        "Вызови инструмент `escalate`: в `context` положи пакет, в `question` задай один вопрос — как решила каждая из сторон: Бизнес и Разработка; " +
+        "попроси, чтобы ответ назвал каждую сторону и был записан по строке на сторону. " +
+        `Вызвавший только передаёт решение людей. LLM-агент, в том числе ты, стороной согласования не является: не решай сам и не заменяй ответ людей своим. ` +
+        "Если ответа за сторону нет — поставь для неё «unknown» и не выдумывай. Если `escalate` вернул status «refused» или недоступен — поставь «unknown» для обеих сторон.",
+    );
+    // Вердикт вычисляет сценарий: принято — только когда обе стороны приняли и решение записано словами.
+    const bothAccepted =
+      approval.business === "accepted" && approval.development === "accepted" && approval.statements.length >= 2;
+    const anyRejected = approval.business === "rejected" || approval.development === "rejected";
+    const unknownSides = [
+      approval.business === "unknown" ? "Бизнеса" : "",
+      approval.development === "unknown" ? "Разработки" : "",
+    ].filter((side) => side !== "");
+    const spoken = approval.statements.join(" ").trim();
+    const verbatim = spoken === "" ? "" : /[.!?]$/.test(spoken) ? `${spoken} ` : `${spoken}. `;
+    note(attempt, "Стоп-знак 3", `Бизнес: ${verdictLabel(approval.business)}; Разработка: ${verdictLabel(approval.development)}`);
+
+    if (bothAccepted) {
+      // Согласование могло ждать долго, и черновик за это время могли поменять:
+      // решение людей проверяется на свежем результате — Сверка 3 повторяется.
+      phase("Проверить, что черновик не изменился за время согласования");
+      const [againPg, againOs] = await Promise.all([
+        call("model_db_verify", { project, target: "postgresql", database }),
+        call("model_db_verify", { project, target: "opensearch", index_prefix: indexPrefix, insecure_tls: insecureTls }),
+      ]);
+      verifiedLatest("Сверка 3 после согласования, postgresql", "инструмент model_db_verify (postgresql)", againPg.exitCode);
+      verifiedLatest("Сверка 3 после согласования, opensearch", "инструмент model_db_verify (opensearch)", againOs.exitCode);
+      if (againPg.exitCode !== 0 || againOs.exitCode !== 0) {
+        reason =
+          "Не доведено: черновик изменился за время согласования — люди приняли изменение по другому черновику. " +
+          `Запустите снова.\npostgresql: ${tail(againPg.stdout, 2000)}\nopensearch: ${tail(againOs.stdout, 2000)}`;
+        break;
+      }
+
+      // Публикуется принятый материал — равный повторно сверенному. Ссылка из
+      // ответа идёт мосту доставки и в отчёт; доставка — последний шаг запуска,
+      // после очисток, в конце этого сценария.
+      phase("Опубликовать Версию модели");
+      const publishRun = await call("model_versioning_publish", { project }, { timeoutMs: LIQUIBASE_TIMEOUT_MS });
+      note(
+        attempt,
+        "Публикация Версии модели",
+        publishRun.exitCode === 0 ? "Версия модели опубликована в S3" : `код ${publishRun.exitCode}`,
+      );
+      verifiedLatest("Публикация Версии модели", "инструмент model_versioning_publish", publishRun.exitCode);
+      if (publishRun.exitCode !== 0) {
+        reason = `Не доведено: Версия модели не опубликована — инструмент model_versioning_publish отказал.\n${tail(publishRun.stderr, 2000)}`;
+        break;
+      }
+      const published = parsePublished(publishRun.stdout);
+      if (published === undefined) {
+        reason = `Не доведено: публикация не назвала Версию модели и ссылку — ${tail(publishRun.stdout, 2000)}`;
+        break;
+      }
+      publishedVersion = published.version;
+      publishedReference = published.reference;
+      acceptedStatement = verbatim;
+      outcome = "accepted";
+      reason = `${verbatim}Версия модели ${published.version} опубликована в S3.`;
+    } else if (anyRejected) {
+      outcome = "rejected";
+      reason = `${verbatim}Черновик остаётся как есть.`;
+    } else if (unknownSides.length > 0) {
+      reason = `Не доведено: не получено решение ${unknownSides.join(" и ")}. ${spoken}`;
+    } else {
+      reason = `Не доведено: обе стороны сообщили о принятии, но решение не записано словами — по строке на сторону. ${spoken}`;
+    }
+    break;
   }
-  if (reason === "") {
+  if (started && reason === "") {
     reason = `Не доведено: превышен предел проходов — ${ROUND_CAP}.`;
   }
 } catch (error) {
@@ -1072,7 +1226,7 @@ try {
   reason = `Не доведено: сбой сценария — ${failure}${spawnHint(failure)}`;
 }
 
-// Очистка — в конце запуска, коснувшегося Проверочной базы данных, при любом исходе.
+// Очистка Проверочной базы данных — в конце запуска, коснувшегося её, при любом исходе.
 if (verificationTouched) {
   phase("Очистить Проверочную базу данных");
   try {
@@ -1090,8 +1244,101 @@ if (verificationTouched) {
   }
 }
 
+// Очистка рабочего каталога запуска — в конце запуска при любом исходе, если
+// Изменение модели было открыто. Неудача — в отчёт, исход не меняет.
+if (workDirOpened) {
+  phase("Очистить рабочий каталог запуска");
+  try {
+    const cleanedWork = await call("model_versioning_clean", { project });
+    note(attempt, "Очистка рабочего каталога", cleanedWork.exitCode === 0 ? "рабочий каталог убран" : `код ${cleanedWork.exitCode}`);
+    workDirCleaned = cleanedWork.exitCode === 0;
+    if (cleanedWork.exitCode !== 0) {
+      notCovered.push(`рабочий каталог запуска не убран — код ${cleanedWork.exitCode}: ${tail(cleanedWork.stderr, 500)}`);
+    }
+  } catch (error) {
+    notCovered.push(`рабочий каталог запуска не убран: ${errorMessage(error)}`);
+  }
+}
+
+// Доставка — последний шаг запуска: после публикации и очисток. Она читает из
+// S3 по ссылке и не зависит от машины forge; после неё процесс не вызывает
+// больше ни одного Инструмента — только отчёт. Отказ доставки после публикации
+// оставляет у потребителя ссылку: комплект скачивается позже, без нового запуска.
+if (outcome === "accepted" && publishedReference !== undefined) {
+  phase("Доставить принятое Изменение модели в проект");
+  try {
+    deliveryState = { destination, delivered: false, model: 0, kit: 0, reason: "доставка не завершилась — сбой сценария" };
+    const delivery = await deliver(publishedReference);
+    if (!delivery.delivered) {
+      const why = `код ${delivery.exitCode}: ${delivery.reason}`;
+      deliveryState = { destination, delivered: false, model: 0, kit: 0, reason: why };
+      note(attempt, "Доставка в проект", `не доставлено, код ${delivery.exitCode}`);
+      verifiedLatest("Доставка в проект", `мост deliver в ${destination}`, delivery.exitCode);
+      outcome = "not_completed";
+      reason =
+        `Не доведено: Изменение модели принято и опубликовано — Версия модели ${publishedVersion}, — но комплект не доставлен в ${destination}: ${why}\n` +
+        `Комплект скачивается из S3 по ссылке позже, без нового запуска: ${JSON.stringify(publishedReference)}`;
+    } else {
+      // Доставленное равно показанному: суммы сверяются с ответами инструментов
+      // чтения на стоп-знаках — иначе люди приняли изменение по другому материалу.
+      const mismatches = deliveryMismatches(delivery.files, draftListing, applyListing);
+      const inModel = delivery.files.filter((file) => file.source === "model").length;
+      const inKit = delivery.files.length - inModel;
+      deliveryState = { destination, delivered: mismatches.length === 0, model: inModel, kit: inKit, reason: "" };
+      verifiedLatest("Доставка в проект", `мост deliver в ${destination}`, 0);
+      note(
+        attempt,
+        "Доставка в проект",
+        `${count(["файл", "файла", "файлов"], delivery.files.length)} в ${destination}${mismatches.length === 0 ? "" : ", расхождение с показанным"}`,
+      );
+      if (mismatches.length > 0) {
+        deliveryState = { ...deliveryState, reason: "доставленное разошлось с материалом стоп-знаков" };
+        for (const what of mismatches) {
+          const finding: Finding = {
+            where: `Доставка в ${destination}, попытка ${attempt}`,
+            what,
+            evidence: "мост deliver: код 0; сверка сумм с ответами read_draft и read_apply_data",
+            status: "verified",
+            severity: "high",
+          };
+          findings.push(finding);
+          report(finding);
+        }
+        outcome = "not_completed";
+        reason =
+          `Не доведено: Изменение модели принято и опубликовано — Версия модели ${publishedVersion}, — но доставленное в ${destination} разошлось с материалом стоп-знаков: люди приняли изменение по другому материалу.\n` +
+          `${mismatches.slice(0, FINDING_CAP).join("\n")}\nКомплект скачивается из S3 по ссылке позже, без нового запуска: ${JSON.stringify(publishedReference)}`;
+      } else {
+        // Карточка инструкции комплекта — независимая от моста проверка, что файл
+        // есть в назначении: она читает рабочий каталог запуска.
+        let kitCardPublished = true;
+        try {
+          await artifact.file("kit", `${destination}/kit/README.md`, { title: "Комплект Данных наката — инструкция" });
+        } catch {
+          kitCardPublished = false;
+        }
+        if (!kitCardPublished) {
+          deliveryState = { ...deliveryState, delivered: false, reason: "карточка инструкции комплекта не опубликована" };
+          outcome = "not_completed";
+          reason = `Не доведено: Изменение модели принято и комплект записан в ${destination}, но карточка инструкции комплекта не опубликована — файла нет в каталоге назначения.`;
+        } else {
+          notCovered.push("накат комплекта в настоящую базу данных — вне процесса: комплект проверен Накатом только в Проверочной базе данных");
+          outcome = "accepted";
+          reason =
+            `${acceptedStatement}Версия модели ${publishedVersion} опубликована в S3; Модель данных и комплект Данных наката доставлены в ${destination}. ` +
+            "Коммит и слияние у проекта-потребителя — вне процесса: решает сам проект.";
+        }
+      }
+    }
+  } catch (error) {
+    outcome = "not_completed";
+    const failure = errorMessage(error);
+    reason = `Не доведено: доставка не смогла выполниться — ${failure}${spawnHint(failure)}`;
+  }
+}
+
 phase("Собрать отчёт запуска");
-if (draftPath === "") {
+if (draftPath === "" && started) {
   notCovered.push(`черновик не найден: read_draft не вернул proto/**/model.proto`);
 }
 
@@ -1100,11 +1347,25 @@ const headline =
 const outcomeLine = outcome === "accepted" ? "принято" : outcome === "rejected" ? "отклонено" : "не доведено";
 const intentLine =
   intent === originalIntent ? originalIntent : `${intent}\n\nУточнено на стоп-знаке 1 в этом запуске. Исходное Намерение: ${originalIntent}`;
+// Изменение модели и публикация — как их назвали открытие и публикация.
+const kindWord = changeKind === "changed" ? "изменённое" : "новое";
+const changeLine =
+  changeId === ""
+    ? "не открыто"
+    : `${changeId} — вид ${kindWord}, базовая Версия модели ${baseVersion === undefined ? "не задана" : String(baseVersion)}`;
+const publicationLine =
+  publishedVersion === undefined
+    ? "Версия модели не опубликована — до публикации запуск не дошёл"
+    : `Версия модели ${publishedVersion} в S3; ссылка: ${JSON.stringify(publishedReference)}`;
+const workDirLine =
+  workDirCleaned === undefined
+    ? "не открывался"
+    : `${project} — ${workDirCleaned ? "убран" : "не убран: причина — в разделе «Что не проверено»"}`;
 // Доставка в отчёте — по её состоянию: доставлено и сверено, не дошло или не доставлено.
 const deliveryLine = deliveryState.delivered
-  ? `Модель данных и комплект Данных наката доставлены в ${destination} и сверены с ответом сервера и с материалом стоп-знаков: ` +
+  ? `Модель данных и комплект Данных наката доставлены в ${destination} и сверены мостом с манифестом версии, процессом — с материалом стоп-знаков: ` +
     `model/ — ${count(["файл", "файла", "файлов"], deliveryState.model)}, kit/ — ${count(["файл", "файла", "файлов"], deliveryState.kit)}. ` +
-    "Карточка инструкции комплекта опубликована."
+    "Карточка инструкции комплекта опубликована. Комплект остаётся у потребителя."
   : deliveryState.reason === ""
     ? `Каталог назначения ${destination} процесс не трогал: до доставки запуск не дошёл.`
     : `Принятого комплекта в ${destination} нет — ${deliveryState.reason}.`;
@@ -1113,7 +1374,10 @@ const reportLines: string[] = [
   "",
   `Намерение: ${intentLine}`,
   "",
-  `Каталог проекта: ${project}. Каталог назначения: ${destination}. Попыток по гейту: использовано ${attempt} из ${maxAttempts}.`,
+  `Модель: ${model}. Изменение модели: ${changeLine}.`,
+  `Публикация: ${publicationLine}.`,
+  `Рабочий каталог запуска: ${workDirLine}.`,
+  `Каталог назначения: ${destination}. Попыток по гейту: использовано ${attempt} из ${maxAttempts}.`,
   "",
   reason,
   "",
@@ -1143,7 +1407,7 @@ const reportLines: string[] = [
 ];
 await artifact.markdown("report", reportLines.join("\n"), {
   title: "Отчёт запуска",
-  description: `Исход: ${outcomeLine}. Намерение доведено до схемы в Проверочной базе данных, а Модель данных и комплект Данных наката — до каталога назначения, либо запуск остановлен раньше.`,
+  description: `Исход: ${outcomeLine}. Намерение доведено до схемы в Проверочной базе данных, принятое изменение — до Версии модели в S3 и комплекта в каталоге назначения, либо запуск остановлен раньше.`,
   primary: true,
 });
 

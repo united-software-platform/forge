@@ -17,6 +17,10 @@
 // (artifact.file) публикуется только по пути, который начинается переменной
 // destination, — проверка по синтаксическому дереву, самопроверка на карточке
 // с чужим путём находит нарушение; аргумент destination — строка без required.
+//
+// Задача 2.1 изменения model-change-s3: аргумент запуска model — имя модели
+// в S3 — обязателен, прежний project снят; умолчание назначения — models/<model>,
+// его вычисляет процесс.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -175,16 +179,18 @@ test('блок метаданных — валидный YAML', () => {
   const meta = parse(workflowText.slice(start + '/* zcode-workflow'.length, end)) as {
     description?: unknown;
     whenToUse?: unknown;
-    args?: { intent?: { required?: unknown }; destination?: Record<string, unknown> };
+    args?: { intent?: { required?: unknown }; model?: { required?: unknown }; destination?: Record<string, unknown> };
   };
   assert.equal(typeof meta.description, 'string', 'description не строка');
   assert.equal(typeof meta.whenToUse, 'string', 'whenToUse не строка');
   assert.equal(meta.args?.intent?.required === true, true, 'args.intent.required не истинно');
+  assert.equal(meta.args?.model?.required === true, true, 'args.model.required не истинно: имя модели в S3 обязательно');
+  assert.equal('project' in (meta.args ?? {}), false, 'аргумент project снят: рабочий каталог даёт открытие Изменения модели');
   assert.equal(typeof meta.args?.destination, 'object', 'args.destination не описан');
   assert.equal(meta.args?.destination?.type, 'string', 'args.destination.type не string');
   assert.equal('required' in (meta.args?.destination ?? {}), false, 'у args.destination нет умолчания в блоке — назначение вычисляет процесс');
-  assert.equal('default' in (meta.args?.destination ?? {}), false, 'умолчание destination — models/<последний сегмент project>, его вычисляет процесс');
-  // Умолчание назначения вычисляется в теле процесса из последнего сегмента project.
+  assert.equal('default' in (meta.args?.destination ?? {}), false, 'умолчание destination — models/<model>, его вычисляет процесс');
+  // Умолчание назначения вычисляется в теле процесса из имени модели.
   assert.equal(workflowText.includes('`models/${'), true, 'умолчание назначения не вычисляется');
 });
 
