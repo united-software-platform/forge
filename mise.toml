@@ -44,8 +44,8 @@ description = "Проверить границы кода src/: самопров
 run = "node scripts/arch-lint-selfcheck.mjs && npx eslint src"
 
 [tasks.docs-check]
-description = "Проверить ссылки и якоря в документах: AGENTS.md, GLOSSARY.md, CONTRIBUTING.md и docs/ — относительные пути и заголовки целей (цели .tessera ставятся задачей init-tessera-rules)"
-run = "node scripts/check-links.mjs . AGENTS.md GLOSSARY.md CONTRIBUTING.md docs/reference.md docs/adr/*.md"
+description = "Проверить ссылки и якоря в документах: README.md, AGENTS.md, GLOSSARY.md, CONTRIBUTING.md и docs/ — относительные пути и заголовки целей (цели .tessera ставятся задачей init-tessera-rules)"
+run = "node scripts/check-links.mjs . README.md AGENTS.md GLOSSARY.md CONTRIBUTING.md docs/reference.md docs/adr/*.md"
 
 [tasks.init-tessera-rules]
 description = "Подключить правила tessera: минимальный состав (без formular и mattpocock-skills)"
