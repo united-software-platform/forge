@@ -15,7 +15,7 @@ export const KIT_APPLY_COMMANDS: readonly KitApplyCommand[] = [
   {
     target: 'opensearch',
     command:
-      'PUT $KIT_OPENSEARCH_URL/$KIT_OPENSEARCH_PREFIX<имя файла opensearch/*.json без .json> с телом файла',
+      'HEAD $KIT_OPENSEARCH_URL/$KIT_OPENSEARCH_PREFIX<имя файла opensearch/*.json без .json> — код 200: индекс существует и пропускается; код 404: PUT с телом файла',
   },
 ];
 
@@ -73,14 +73,22 @@ LIQUIBASE_COMMAND_PASSWORD=… KIT_PG_HOST=… KIT_PG_PORT=5432 KIT_PG_DATABASE=
 KIT_OPENSEARCH_URL=https://… KIT_OPENSEARCH_USER=… KIT_OPENSEARCH_PASSWORD=… ./apply.sh
 \`\`\`
 
-Пароль передаётся переменной окружения, не аргументом. Накат рассчитан
-на пустые цели: существующие объекты и индексы — ошибка.
+Пароль передаётся переменной окружения, не аргументом.
+
+Повторный запуск безопасен: применённые changeset Liquibase пропускаются,
+существующие индексы не пересоздаются, недостающие создаются.
 
 ## Коды возврата apply.sh
 
-- 0 — накат выполнен;
-- 1 — цель отказала: накат или создание индекса не удалось;
-- 2 — сценарий вызван неверно: переданы аргументы или не заданы переменные.
+- 0 — цели применены или уже находятся в состоянии комплекта;
+- 1 — цель отказала: Liquibase или OpenSearch;
+- 2 — сценарий вызван неверно: переданы аргументы или не заданы обязательные переменные.
+
+## Переход между версиями
+
+Комплект рассчитан на пустые цели. Накат комплекта новой Версии модели
+поверх базы предыдущей не поддерживается: переход на новую Версию модели —
+с чистой базы PostgreSQL и пустого инстанса OpenSearch.
 
 ## Проверка
 
@@ -97,7 +105,7 @@ sha256sum changelogs/root-changelog.xml
 export function renderApplyScript(): string {
   return `#!/usr/bin/env bash
 # Накат комплекта Данных наката: реляционная цель — Liquibase update,
-# поисковая — PUT каждого Index JSON. Параметры — переменными окружения:
+# поисковая — HEAD каждого индекса и PUT только отсутствующего. Параметры — переменными окружения:
 ${KIT_CONSUMER_PARAMETERS.map((p) => `#   ${p.name} — ${p.description}.`).join('\n')}
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -122,29 +130,65 @@ if [ "\${#missing[@]}" -ne 0 ]; then
 fi
 
 insecure=""
-if [ "$KIT_OPENSEARCH_INSECURE_TLS" = "true" ]; then
+if [ "\${KIT_OPENSEARCH_INSECURE_TLS:-}" = "true" ]; then
   insecure="insecure"
 fi
 
-liquibase update \\
+# Отказ цели: причина уже выведена инструментом — Liquibase или curl;
+# здесь — пояснение о границах наката и код 1 из README.md комплекта.
+target_failed() {
+  echo "Цель отказала — накат прерван, причина — в выводе выше." >&2
+  echo "Комплект рассчитан на пустые цели; накат новой Версии модели поверх базы предыдущей не поддерживается." >&2
+  echo "Повторный запуск этого же комплекта безопасен; при нечистых целях начните с чистой базы и пустого OpenSearch: см. README.md, раздел «Переход между версиями»." >&2
+  exit 1
+}
+
+if ! liquibase update \\
   --changelog-file=changelogs/root-changelog.xml \\
   --url="jdbc:postgresql://$KIT_PG_HOST:$KIT_PG_PORT/$KIT_PG_DATABASE" \\
-  --username="$KIT_PG_USER"
+  --username="$KIT_PG_USER"; then
+  target_failed
+fi
 
-index_count=0
-for index_json in opensearch/*.json; do
-  index_name="$(basename "$index_json" .json)"
+# Вызов curl к поисковой цели: одни учётные данные и флаг доверия сертификата —
+# и для проверки существования индекса, и для его создания.
+os_curl() {
   printf 'user = "%s:%s"\\n%s\\n' \\
     "$(printf '%s' "$KIT_OPENSEARCH_USER" | sed 's/\\\\/\\\\\\\\/g; s/"/\\\\"/g')" \\
     "$(printf '%s' "$KIT_OPENSEARCH_PASSWORD" | sed 's/\\\\/\\\\\\\\/g; s/"/\\\\"/g')" \\
     "$insecure" \\
-    | curl --silent --show-error --fail --config - \\
-        --request PUT --header 'Content-Type: application/json' \\
-        --data-binary @"$index_json" \\
-        "$KIT_OPENSEARCH_URL/$KIT_OPENSEARCH_PREFIX$index_name"
-  index_count=$((index_count + 1))
+    | curl --silent --show-error --config - "$@"
+}
+
+created=0
+skipped=0
+for index_json in opensearch/*.json; do
+  index_name="$(basename "$index_json" .json)"
+  index_url="$KIT_OPENSEARCH_URL/\${KIT_OPENSEARCH_PREFIX:-}$index_name"
+  head_status="$(os_curl --head --output /dev/null --write-out '%{http_code}' "$index_url")" || {
+    echo "Не удалось проверить индекс $index_name." >&2
+    target_failed
+  }
+  case "$head_status" in
+    200)
+      echo "Индекс $index_name уже существует — пропущен."
+      skipped=$((skipped + 1))
+      ;;
+    404)
+      if ! os_curl --request PUT --fail --header 'Content-Type: application/json' \\
+        --data-binary @"$index_json" "$index_url"; then
+        echo "Не удалось создать индекс $index_name." >&2
+        target_failed
+      fi
+      created=$((created + 1))
+      ;;
+    *)
+      echo "OpenSearch ответил кодом $head_status на проверку индекса $index_name." >&2
+      target_failed
+      ;;
+  esac
 done
 
-echo "Накат выполнен: база — Liquibase update, индексов — $index_count."
+echo "Накат выполнен: база — Liquibase update, индексов создано — $created, пропущено — $skipped."
 `;
 }

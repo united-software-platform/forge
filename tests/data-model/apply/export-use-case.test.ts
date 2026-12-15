@@ -103,7 +103,11 @@ test('манифест: каждый файл с SHA-256 и размером, к
 
   assert.equal(manifest.applyCommands.length, 2);
   assert.ok(manifest.applyCommands.some((c) => c.target === 'postgresql' && c.command.includes('liquibase update')));
-  assert.ok(manifest.applyCommands.some((c) => c.target === 'opensearch' && c.command.includes('PUT')));
+  const opensearchCommand = manifest.applyCommands.find((c) => c.target === 'opensearch');
+  assert.ok(opensearchCommand !== undefined, 'команда цели opensearch названа');
+  assert.ok(opensearchCommand.command.includes('HEAD'), 'команда цели opensearch описывает HEAD');
+  assert.ok(opensearchCommand.command.includes('404'), 'команда цели opensearch называет код 404');
+  assert.ok(opensearchCommand.command.includes('PUT'), 'команда цели opensearch описывает PUT');
   assert.ok(manifest.consumerParameters.length >= 9, 'параметры потребителя названы');
   assert.ok(manifest.consumerParameters.some((p) => p.name === 'LIQUIBASE_COMMAND_PASSWORD'));
   const writtenManifest = JSON.parse(await readFile(join(dest, 'manifest.json'), 'utf8'));

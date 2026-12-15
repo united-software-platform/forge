@@ -1,12 +1,19 @@
 // Доказательство «рабочая» комплекта Данных наката: комплект из учебного
 // проекта копируется во временный каталог вне forge, его apply.sh накатывает
-// на пустые базу forge_verification_kit и индексы с префиксом
-// forge_verification_kit_, Сверка 3 по обеим целям даёт код 0, строк
-// databasechangelog столько же, сколько файлов changeset; пароль аргументом —
-// код 2 и ничего не применено. Прогон убирает за собой созданное.
+// на пустую базу forge_verification_kit и индексы с префиксом
+// forge_verification_kit_; один индекс комплекта создаётся заранее — как
+// после частичного отказа — и после наката сохраняет свой идентификатор;
+// Сверка 3 по обеим целям даёт код 0, строк databasechangelog столько же,
+// сколько файлов changeset; повторный запуск — код 0 без новых строк
+// databasechangelog, каждый индекс назван пропущенным; копия комплекта
+// с переименованными под уникальные имена Index JSON накатывается без
+// KIT_OPENSEARCH_PREFIX — созданные индексы без префикса убираются; неверные
+// учётные данные PostgreSQL — код 1 с пояснением о пустых целях, в базе ничего
+// не применено; пароль аргументом — код 2 и ничего не применено. Прогон
+// убирает за собой созданное.
 
 import { spawn } from 'node:child_process';
-import { chmod, cp, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { chmod, cp, mkdtemp, readdir, readFile, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import pg from 'pg';
@@ -15,6 +22,8 @@ import { requireSecrets, runOutputTool, trainingProjectDir } from '../../support
 const forgeRoot = resolve(import.meta.dirname, '../../..');
 const DATABASE_NAME = 'forge_verification_kit';
 const INDEX_PREFIX = 'forge_verification_kit_';
+/** Маркер имён Index JSON копии без префикса: голые имена учебной модели в общем OpenSearch не создаются. */
+const NOPREFIX_MARKER = 'forge_working_check_noprefix_';
 
 function fail(message: string): never {
   console.error(message);
@@ -102,10 +111,31 @@ async function publicTableCount(database: string): Promise<number> {
   }
 }
 
-/** Имена индексов комплекта: префикс потребителя и имя Index JSON без .json. */
-async function kitIndexNames(kitDir: string): Promise<string[]> {
+function osHeaders(): Record<string, string> {
+  const authorization =
+    'Basic ' + Buffer.from(`admin:${process.env.OPENSEARCH_ADMIN_PASSWORD}`).toString('base64');
+  return { 'content-type': 'application/json', authorization };
+}
+
+async function indexStatus(indexName: string): Promise<number> {
+  const response = await fetch(`https://127.0.0.1:${osPort()}/${indexName}`, { headers: osHeaders() });
+  return response.status;
+}
+
+async function indexUuid(indexName: string): Promise<string> {
+  const response = await fetch(`https://127.0.0.1:${osPort()}/${indexName}`, { headers: osHeaders() });
+  if (response.status !== 200) {
+    fail(`индекс ${indexName} не читается: HTTP ${response.status}`);
+  }
+  type IndexBody = Record<string, { settings: { index: { uuid: string } } }>;
+  const body = (await response.json()) as IndexBody;
+  return body[indexName].settings.index.uuid;
+}
+
+/** Имена Index JSON комплекта без .json — префикс потребителя добавляет сценарий наката. */
+async function kitIndexBases(kitDir: string): Promise<string[]> {
   const names = await readdir(join(kitDir, 'opensearch'));
-  return names.filter((name) => name.endsWith('.json')).map((name) => `${INDEX_PREFIX}${name.replace(/\.json$/, '')}`).sort();
+  return names.filter((name) => name.endsWith('.json')).map((name) => name.replace(/\.json$/, '')).sort();
 }
 
 /** Файлы changeset комплекта — SQL в каталогах видов объектов. */
@@ -146,7 +176,8 @@ async function main(): Promise<void> {
   const kitDir = join(consumerDir, 'kit');
   await chmod(join(kitDir, 'apply.sh'), 0o755);
 
-  const indexNames = await kitIndexNames(kitDir);
+  const indexBases = await kitIndexBases(kitDir);
+  const indexNames = indexBases.map((base) => `${INDEX_PREFIX}${base}`);
   const changesetCount = await kitChangesetCount(kitDir);
   if (indexNames.length === 0 || changesetCount === 0) {
     fail('комплект без Index JSON или без файлов changeset — проверка пройдена зря');
@@ -155,6 +186,14 @@ async function main(): Promise<void> {
   // 3. Пустая база; пароль аргументом — код 2 и ничего не применено.
   await maintenanceQuery(`DROP DATABASE IF EXISTS ${DATABASE_NAME} WITH (FORCE)`);
   await maintenanceQuery(`CREATE DATABASE ${DATABASE_NAME}`);
+  // Остатки прерванного прогона убираются: индексы проверки — с префиксом
+  // комплекта и с маркером копии без префикса.
+  for (const indexName of [...indexNames, `${NOPREFIX_MARKER}*`]) {
+    await fetch(`https://127.0.0.1:${osPort()}/${indexName}`, {
+      method: 'DELETE',
+      headers: osHeaders(),
+    }).catch(() => undefined);
+  }
 
   const withPasswordArg = await run('./apply.sh', ['--password=secret'], kitDir, consumerEnv());
   if (withPasswordArg.code !== 2) {
@@ -167,19 +206,45 @@ async function main(): Promise<void> {
     fail('пароль аргументом: в базе что-то применено');
   }
 
-  // 4. Накат комплекта на пустые цели.
+  // 4. Один индекс комплекта существует заранее — как после частичного отказа.
+  const precreatedBase = indexBases[0];
+  const precreatedName = `${INDEX_PREFIX}${precreatedBase}`;
+  const precreatedJson = await readFile(join(kitDir, 'opensearch', `${precreatedBase}.json`), 'utf8');
+  const precreated = await fetch(`https://127.0.0.1:${osPort()}/${precreatedName}`, {
+    method: 'PUT',
+    headers: osHeaders(),
+    body: precreatedJson,
+  });
+  if (precreated.status !== 200) {
+    fail(`индекс ${precreatedName} не создался заранее: HTTP ${precreated.status}`);
+  }
+  const precreatedUuid = await indexUuid(precreatedName);
+
+  // 5. Накат на частично занятую цель: существующий индекс пропущен с прежним
+  // идентификатором, прочие созданы.
   const applyRun = await run('./apply.sh', [], kitDir, consumerEnv());
   if (applyRun.code !== 0) {
     fail(`apply.sh завершился кодом ${applyRun.code}\nstdout: ${applyRun.stdout}\nstderr: ${applyRun.stderr}`);
   }
+  if (!applyRun.stdout.includes(`Индекс ${precreatedBase} уже существует — пропущен`)) {
+    fail(`apply.sh не назвал заранее существовавший индекс ${precreatedBase} пропущенным:\n${applyRun.stdout}`);
+  }
+  if ((await indexUuid(precreatedName)) !== precreatedUuid) {
+    fail(`индекс ${precreatedName} пересоздан: идентификатор изменился`);
+  }
+  for (const indexName of indexNames) {
+    if ((await indexStatus(indexName)) !== 200) {
+      fail(`индекс ${indexName} не создан`);
+    }
+  }
 
-  // 5. Строк databasechangelog столько же, сколько файлов changeset.
+  // 6. Строк databasechangelog столько же, сколько файлов changeset.
   const changelogRows = await countTableRows(DATABASE_NAME, 'databasechangelog');
   if (changelogRows !== changesetCount) {
     fail(`строк databasechangelog ${changelogRows}, а файлов changeset ${changesetCount}`);
   }
 
-  // 6. Сверка 3 по обеим целям — код 0.
+  // 7. Сверка 3 по обеим целям — код 0.
   const verify = async (targetArgs: readonly string[], title: string): Promise<void> => {
     const result = await run(
       process.execPath,
@@ -201,21 +266,86 @@ async function main(): Promise<void> {
     throw error;
   }
 
-  // 7. Уборка: база и индексы удалены.
+  // 8. Повторный запуск — код 0, новых строк databasechangelog нет, каждый
+  // индекс назван пропущенным.
+  const rerun = await run('./apply.sh', [], kitDir, consumerEnv());
+  if (rerun.code !== 0) {
+    fail(`повторный запуск завершился кодом ${rerun.code}\nstdout: ${rerun.stdout}\nstderr: ${rerun.stderr}`);
+  }
+  const rowsAfterRerun = await countTableRows(DATABASE_NAME, 'databasechangelog');
+  if (rowsAfterRerun !== changelogRows) {
+    fail(`повторный запуск изменил databasechangelog: было ${changelogRows}, стало ${rowsAfterRerun}`);
+  }
+  for (const base of indexBases) {
+    if (!rerun.stdout.includes(`Индекс ${base} уже существует — пропущен`)) {
+      fail(`повторный запуск не назвал индекс ${base} пропущенным:\n${rerun.stdout}`);
+    }
+  }
+
+  // 9. Копия комплекта с переименованными под уникальные имена Index JSON
+  // накатывается без KIT_OPENSEARCH_PREFIX: индексы без префикса созданы и убраны.
+  const noprefixDir = join(consumerDir, 'kit-noprefix');
+  await cp(exported, noprefixDir, { recursive: true });
+  await chmod(join(noprefixDir, 'apply.sh'), 0o755);
+  const noprefixBases: string[] = [];
+  for (const base of indexBases) {
+    const renamedBase = `${NOPREFIX_MARKER}${base}`;
+    await rename(join(noprefixDir, 'opensearch', `${base}.json`), join(noprefixDir, 'opensearch', `${renamedBase}.json`));
+    noprefixBases.push(renamedBase);
+  }
+  const noprefixEnv = consumerEnv();
+  delete noprefixEnv.KIT_OPENSEARCH_PREFIX;
+  const noprefixRun = await run('./apply.sh', [], noprefixDir, noprefixEnv);
+  if (noprefixRun.code !== 0) {
+    fail(`накат без префикса завершился кодом ${noprefixRun.code}\nstdout: ${noprefixRun.stdout}\nstderr: ${noprefixRun.stderr}`);
+  }
+  for (const base of noprefixBases) {
+    if ((await indexStatus(base)) !== 200) {
+      fail(`индекс без префикса ${base} не создан`);
+    }
+  }
+  for (const base of noprefixBases) {
+    await fetch(`https://127.0.0.1:${osPort()}/${base}`, {
+      method: 'DELETE',
+      headers: osHeaders(),
+    }).catch(() => undefined);
+  }
+  for (const base of noprefixBases) {
+    if ((await indexStatus(base)) !== 404) {
+      fail(`индекс без префикса ${base} не убран после проверки`);
+    }
+  }
+
+  // 10. Неверные учётные данные PostgreSQL: пользователь не существует, пароль
+  // неверен (стенд в trust — пароль не сверяет, поэтому пользователь несуществующий;
+  // на стенде со сверкой пароля отказ даёт пароль). Код 1 и пояснение о пустых
+  // целях, в свежей базе ничего не применено.
   await maintenanceQuery(`DROP DATABASE IF EXISTS ${DATABASE_NAME} WITH (FORCE)`);
-  const authorization =
-    'Basic ' + Buffer.from(`admin:${process.env.OPENSEARCH_ADMIN_PASSWORD}`).toString('base64');
+  await maintenanceQuery(`CREATE DATABASE ${DATABASE_NAME}`);
+  const wrongPasswordEnv = consumerEnv();
+  wrongPasswordEnv.KIT_PG_USER = 'forge_kit_absent_user';
+  wrongPasswordEnv.LIQUIBASE_COMMAND_PASSWORD = 'неверный-пароль-проверки-комплекта';
+  const wrongPassword = await run('./apply.sh', [], kitDir, wrongPasswordEnv);
+  if (wrongPassword.code !== 1) {
+    fail(`неверные учётные данные: ожидался код 1, получен ${wrongPassword.code}\nstdout: ${wrongPassword.stdout}\nstderr: ${wrongPassword.stderr}`);
+  }
+  if (!wrongPassword.stderr.includes('пустые цели')) {
+    fail(`неверные учётные данные: пояснение не называет пустые цели:\n${wrongPassword.stderr}`);
+  }
+  if ((await publicTableCount(DATABASE_NAME)) !== 0) {
+    fail('неверные учётные данные: в базе что-то применено');
+  }
+
+  // 11. Уборка: база и индексы удалены.
+  await maintenanceQuery(`DROP DATABASE IF EXISTS ${DATABASE_NAME} WITH (FORCE)`);
   for (const indexName of indexNames) {
     await fetch(`https://127.0.0.1:${osPort()}/${indexName}`, {
       method: 'DELETE',
-      headers: { authorization },
+      headers: osHeaders(),
     }).catch(() => undefined);
   }
   for (const indexName of indexNames) {
-    const response = await fetch(`https://127.0.0.1:${osPort()}/${indexName}`, {
-      headers: { authorization },
-    });
-    if (response.status !== 404) {
+    if ((await indexStatus(indexName)) !== 404) {
       fail(`индекс ${indexName} не удалён после проверки`);
     }
   }
@@ -224,7 +354,7 @@ async function main(): Promise<void> {
   await rm(exported, { recursive: true, force: true });
 
   console.log(
-    `Проверка «рабочая» комплекта пройдена: apply.sh накатил ${changesetCount} changeset и ${indexNames.length} индексов из копии вне forge, Сверка 3 по обеим целям — код 0, пароль аргументом отклонён, созданное удалено.`,
+    `Проверка «рабочая» комплекта пройдена: apply.sh накатил ${changesetCount} changeset и ${indexNames.length} индексов из копии вне forge, заранее существовавший индекс пропущен с прежним идентификатором, повторный запуск — код 0 без новых строк databasechangelog, накат без префикса создал и убрал индексы, неверные учётные данные — код 1 с пояснением о пустых целях, Сверка 3 по обеим целям — код 0, пароль аргументом отклонён, созданное удалено.`,
   );
 }
 
