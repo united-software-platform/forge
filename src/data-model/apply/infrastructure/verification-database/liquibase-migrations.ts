@@ -17,6 +17,9 @@ export interface LiquibaseMigrationsConfig {
   readonly forgeRoot: string;
   /** Каталог моделируемого проекта с apply-data/. */
   readonly projectDir: string;
+  /** Корневой changelog базового комплекта — когда вызов его касается;
+   *  без него — корневой changelog Данных наката каталога проекта. */
+  readonly baseKitChangelogPath?: string;
   readonly host: string;
   readonly port: number;
   readonly user: string;
@@ -37,9 +40,12 @@ export class LiquibaseMigrations implements Migrations {
     this.config = config;
   }
 
-  run(command: MigrationCommand): Promise<MigrationRun> {
+  run(command: MigrationCommand, options?: { readonly baseKit?: boolean }): Promise<MigrationRun> {
     // Liquibase 5 разрешает changelog-file относительно каталога запуска.
-    const changelogFile = relative(this.config.forgeRoot, rootChangelogPath(this.config.projectDir));
+    const changelog = options?.baseKit === true && this.config.baseKitChangelogPath !== undefined
+      ? this.config.baseKitChangelogPath
+      : rootChangelogPath(this.config.projectDir);
+    const changelogFile = relative(this.config.forgeRoot, changelog);
     const childEnv: NodeJS.ProcessEnv = {
       ...process.env,
       LIQUIBASE_COMMAND_PASSWORD: this.config.password,

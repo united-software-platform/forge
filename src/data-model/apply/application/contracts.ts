@@ -6,6 +6,8 @@
 
 import type { DomainModel } from '../../index.ts';
 import type { VersionTimestamp } from '../domain/version-timestamp.ts';
+import type { ModelAdditions } from '../domain/model-additions.ts';
+import type { ChangesetFile } from '../domain/generated-changesets.ts';
 import type { MigrationRun } from '../domain/migration-failure.ts';
 import type {
   VerificationDatabaseName,
@@ -28,18 +30,31 @@ export interface Clock {
   now(): Date;
 }
 
-/** Контракт адаптера реляционной цели: базовая отметка — из часов Инструмента. */
+/** Порт чтения базового комплекта: changeset changelogs/objects/ — перечень
+ *  уже сгенерированного. Чтение файлов — Инфраструктура. */
+export interface BaseKitSource {
+  read(): Promise<readonly ChangesetFile[]>;
+}
+
+/** Контракт адаптера реляционной цели: базовая отметка — из часов Инструмента;
+ *  дополнения изменённого черновика — только они и рендерятся. */
 export interface PostgresqlTargetAdapter {
   render(
     model: DomainModel,
     target: { readonly schema: string },
     baseTimestamp: VersionTimestamp,
+    additions?: ModelAdditions,
   ): readonly ResultFile[];
 }
 
-/** Контракт адаптера поисковой цели. */
+/** Контракт адаптера поисковой цели: полные Index JSON и — с дополнениями —
+ *  файлы дополнений mapping существующих индексов. */
 export interface OpensearchTargetAdapter {
-  render(model: DomainModel, target: { readonly indexPrefix: string }): readonly ResultFile[];
+  render(
+    model: DomainModel,
+    target: { readonly indexPrefix: string },
+    additions?: ModelAdditions,
+  ): readonly ResultFile[];
 }
 
 /** Файл комплекта: относительный путь внутри комплекта и содержимое байт. */
@@ -49,10 +64,13 @@ export interface KitFile {
 }
 
 /** Раскладка, из которой собирается комплект: файлы Данных наката каталога
- *  результата и пакеты драйвера PostgreSQL каталога запуска forge. */
+ *  результата, пакеты драйвера PostgreSQL каталога запуска forge и — с базовым
+ *  комплектом — его файлы: changeset прежней Версии модели, её Index JSON
+ *  и дополнения mapping. */
 export interface ApplyDataLayout {
   readonly dataFiles: readonly KitFile[];
   readonly driverFiles: readonly KitFile[];
+  readonly baseKitFiles?: readonly KitFile[];
 }
 
 /** Порт источника раскладки: прочитать файлы Данных наката и пакеты драйвера.
@@ -66,6 +84,7 @@ export interface KitContents {
   readonly origin: string;
   readonly dataFiles: readonly KitFile[];
   readonly driverFiles: readonly KitFile[];
+  readonly baseKitFiles?: readonly KitFile[];
 }
 
 /** Запись манифеста: путь файла внутри комплекта, контрольная сумма и размер. */
@@ -134,21 +153,24 @@ export interface VerificationDatabase {
 }
 
 /** Порт индексов OpenSearch Проверочной базы данных. Перечень — только
- *  несистемные индексы с префиксом; неудачные удаление и создание —
- *  ошибки с кодом HTTP и телом ответа. */
+ *  несистемные индексы с префиксом; неудачные удаление, создание
+ *  и дополнение mapping — ошибки с кодом HTTP и телом ответа. */
 export interface SearchIndices {
   list(): Promise<readonly string[]>;
   remove(indexName: string): Promise<void>;
   create(indexName: string, body: string): Promise<void>;
+  /** Дополнение mapping существующего индекса: PUT /<индекс>/_mapping. */
+  applyMapping(indexName: string, body: string): Promise<void>;
 }
 
 /** Команда Liquibase над корневым changelogом Данных наката. */
 export type MigrationCommand = 'update' | 'update-sql';
 
 /** Порт миграций Liquibase: код возврата и весь вывод; поток печатается
- *  в вывод по мере появления. */
+ *  в вывод по мере появления. Корневой changelog — Данных наката каталога
+ *  проекта или базового комплекта, когда вызов его касается. */
 export interface Migrations {
-  run(command: MigrationCommand): Promise<MigrationRun>;
+  run(command: MigrationCommand, options?: { readonly baseKit?: boolean }): Promise<MigrationRun>;
 }
 
 /** Index JSON Данных наката: имя индекса без префикса — из имени файла. */
@@ -157,11 +179,27 @@ export interface IndexFile {
   readonly body: string;
 }
 
+/** Данные наката каталога проекта: Index JSON и дополнения mapping —
+ *  по именам файлов, путь каждого относительно apply-data/. */
+export interface ApplyDataFiles {
+  readonly indices: readonly IndexFile[];
+  readonly mappings: readonly IndexFile[];
+}
+
 /** Порт источника Данных наката каталога проекта: корневой changelog
- *  обязан читаться, Index JSON — перечень по именам файлов; отсутствие —
- *  ошибка окружения с подсказкой вывести Данные наката. */
+ *  обязан читаться, Index JSON и дополнения mapping — перечни по именам
+ *  файлов; отсутствие — ошибка окружения с подсказкой вывести Данные
+ *  наката. */
 export interface ApplyDataSource {
-  read(): Promise<readonly IndexFile[]>;
+  read(): Promise<ApplyDataFiles>;
+}
+
+/** Материал базового комплекта для Наката в Проверочную базу данных:
+ *  корневой changelog и Index JSON — цель приводится к базовой Версии
+ *  модели. Неполный комплект — ошибка окружения до обращения к службам. */
+export interface BaseKitMaterial {
+  readonly changelogFile: string;
+  readonly indices: readonly IndexFile[];
 }
 
 /** Порт вывода: итоговые строки сценариев и поток Liquibase — по мере
@@ -178,6 +216,7 @@ export interface ApplyRehearsal {
   previewMigrations(): Promise<MigrationRun>;
   listIndices(): Promise<readonly string[]>;
   readIndexFiles(): Promise<readonly IndexFile[]>;
+  readMappingFiles(): Promise<readonly IndexFile[]>;
 }
 
 /** Вход сценариев Наката в Проверочную базу данных: координаты — имя базы

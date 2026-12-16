@@ -8,7 +8,8 @@
 // и внутри корня forge.
 
 import { parseArgs } from 'node:util';
-import { resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { EnvironmentError } from '../shared/index.ts';
 import { createApplyDataKitMemoryExport } from '../apply/index.ts';
 import { insideForge } from './index.ts';
@@ -94,11 +95,16 @@ function pathOption(name: string, sub: string): string {
 }
 
 /** Сборка над портами: хранилище, чтение и рабочие каталоги — один клиент
- *  S3 на команду; окружение читается в try — нет ключей, код 2. */
+ *  S3 на команду; окружение читается в try — нет ключей, код 2. Сборка
+ *  комплекта — с базовым комплектом base/kit/, когда он есть в рабочем
+ *  каталоге: изменённое Изменение модели публикует накопительный комплект. */
 function kitExportFor(workDir: string): KitMemoryExport {
+  const absolute = resolve(forgeRoot, workDir);
+  const baseKitDir = join(absolute, 'base', 'kit');
   return createApplyDataKitMemoryExport({
-    resultDir: resolve(forgeRoot, workDir),
+    resultDir: absolute,
     liquibaseLibsDir: LIQUIBASE_LIBS_DIR,
+    ...(existsSync(baseKitDir) ? { baseKitDir } : {}),
   });
 }
 

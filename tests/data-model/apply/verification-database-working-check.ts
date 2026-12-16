@@ -197,6 +197,55 @@ async function main(): Promise<void> {
     // 8. Очистка — пустая Проверочная база данных.
     await expectRun(applyCli, ['clean', '--database', DATABASE_NAME, '--index-prefix', INDEX_PREFIX], 0, 'clean');
     await expectEmpty('после clean');
+
+    // 9. Цепочка с базовым комплектом: цель приводится к базовой Версии
+    // модели, дополнения изменённого черновика применимы, Сверка 3 — код 0.
+    const changedProjectArg = 'tests/support/project-changed';
+    const baseKitDir = resolve(forgeRoot, 'tests/support/project/apply-data');
+    await expectRun(applyCli, [changedProjectArg, '--base-kit', baseKitDir], 0, 'вывод дополнений');
+
+    const prepared = await expectRun(
+      applyCli,
+      ['prepare', '--database', DATABASE_NAME, '--index-prefix', INDEX_PREFIX, '--base-kit', baseKitDir],
+      0,
+      'prepare с базовым комплектом',
+    );
+    if (!prepared.stdout.includes('Проверочная база данных приведена к базовой Версии модели')) {
+      fail(`prepare с базовым комплектом: нет строки о базовой Версии модели: ${prepared.stdout}`);
+    }
+
+    const checkDelta = await expectRun(
+      verifyCli,
+      [changedProjectArg, 'check-apply-data', '--database', DATABASE_NAME, '--index-prefix', INDEX_PREFIX, '--base-kit', baseKitDir],
+      0,
+      'Сверка 2 с базовым комплектом',
+    );
+    if (!checkDelta.stdout.includes('цель на базовой Версии модели')) {
+      fail(`Сверка 2 с базовым комплектом: нет строки о базовой Версии модели: ${checkDelta.stdout}`);
+    }
+
+    const appliedDelta = await expectRun(
+      applyCli,
+      [changedProjectArg, 'apply', '--database', DATABASE_NAME, '--index-prefix', INDEX_PREFIX],
+      0,
+      'Накат дополнений',
+    );
+    if (!appliedDelta.stdout.includes('mapping дополнено')) {
+      fail(`Накат дополнений: нет строки о дополнении mapping: ${appliedDelta.stdout}`);
+    }
+
+    const verifyDeltaPg = await expectRun(verifyCli, [changedProjectArg, '--target', 'postgresql', '--database', DATABASE_NAME], 0, 'Сверка 3 postgresql по дополнениям');
+    if (!verifyDeltaPg.stdout.includes('Цель postgresql: сходится')) {
+      fail(`Сверка 3 postgresql по дополнениям: нет строки сходится: ${verifyDeltaPg.stdout}`);
+    }
+    const verifyDeltaOs = await expectRun(verifyCli, [changedProjectArg, '--target', 'opensearch', '--index-prefix', INDEX_PREFIX], 0, 'Сверка 3 opensearch по дополнениям');
+    if (!verifyDeltaOs.stdout.includes('Цель opensearch: сходится')) {
+      fail(`Сверка 3 opensearch по дополнениям: нет строки сходится: ${verifyDeltaOs.stdout}`);
+    }
+
+    // 10. Очистка — пустая Проверочная база данных.
+    await expectRun(applyCli, ['clean', '--database', DATABASE_NAME, '--index-prefix', INDEX_PREFIX], 0, 'clean после дополнений');
+    await expectEmpty('после clean цепочки с базовым комплектом');
   } catch (error) {
     await cleanup().catch(() => undefined);
     throw error;
@@ -205,7 +254,9 @@ async function main(): Promise<void> {
   console.log(
     'Проверка «рабочая» пройдена: службы доступны, база подготовлена, Сверка 2 прошла ' +
       '(в том числе с готовым индексом — код 1), данные наката применены, Сверка 3 сходится ' +
-      'по обеим целям, очистка достигла пустоты, имя вне правила отвергнуто до служб.',
+      'по обеим целям, очистка достигла пустоты, имя вне правила отвергнуто до служб. ' +
+      'Цепочка с базовым комплектом: цель приведена к базовой Версии модели, дополнения ' +
+      'применены, Сверка 2 и Сверка 3 по обеим целям — код 0.',
   );
 }
 

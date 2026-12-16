@@ -20,7 +20,7 @@ import { assembleKit } from '../../../src/data-model/apply/infrastructure/kit/as
 import { MemoryKitWriter } from '../../../src/data-model/apply/infrastructure/kit/memory-writer.ts';
 import { kitDocument } from '../../../src/data-model/apply/infrastructure/kit/document.ts';
 import type { KitContents } from '../../../src/data-model/apply/application/contracts.ts';
-import { renderApplyScript, renderKitReadme } from '../../../src/data-model/apply/infrastructure/kit/templates.ts';
+import { renderApplyScript, renderKitReadme, KIT_CONSUMER_PARAMETERS } from '../../../src/data-model/apply/infrastructure/kit/templates.ts';
 
 async function makeDir(): Promise<string> {
   return mkdtemp(join(tmpdir(), 'forge-kit-infra-'));
@@ -137,7 +137,68 @@ test('сценарий наката: аргумент не принимаетс�
   assert.match(script, /пароль.*переменной окружения/i);
   assert.match(script, /liquibase update/);
   assert.match(script, /--changelog-file=changelogs\/root-changelog\.xml/);
-  assert.match(script, /KIT_OPENSEARCH_PREFIX\$index_name/);
+  assert.match(script, /\$\{KIT_OPENSEARCH_PREFIX:-\}\$index_name/);
+});
+
+test('сценарий наката: необязательные параметры читаются с умолчаниями', async () => {
+  const script = renderApplyScript();
+  for (const parameter of KIT_CONSUMER_PARAMETERS.filter((p) => !p.required)) {
+    // Обращение без умолчания — голое $NAME: под set -u оно падает на незаданной переменной.
+    assert.equal(
+      new RegExp(`\\$${parameter.name}\\b`).test(script),
+      false,
+      `${parameter.name} читается без умолчания`,
+    );
+    assert.ok(script.includes(`\${${parameter.name}:-}`), `${parameter.name} читается с умолчанием`);
+  }
+});
+
+test('сценарий наката: существование индекса проверяется HEAD до PUT', async () => {
+  const script = renderApplyScript();
+  assert.match(script, /HEAD/);
+  const headAt = script.indexOf('--head');
+  const putAt = script.indexOf('--request PUT');
+  assert.notEqual(headAt, -1, 'HEAD-запрос присутствует');
+  assert.notEqual(putAt, -1, 'PUT-запрос присутствует');
+  assert.ok(headAt < putAt, 'HEAD встречается раньше --request PUT');
+  assert.match(script, /Индекс \$index_name уже существует — пропущен/);
+  assert.match(script, /индексов создано — \$created, пропущено — \$skipped/);
+});
+
+test('сценарий наката: отказ цели — код 1 с пояснением, код 2 — только до наката', async () => {
+  const script = renderApplyScript();
+  assert.match(script, /exit 1/);
+  assert.match(script, /пустые цели/);
+  assert.match(script, /Переход между версиями/);
+  // Код 2 остаётся только до наката: аргументы и обязательные параметры.
+  const applyAt = script.indexOf('liquibase update');
+  let exit2At = script.indexOf('exit 2');
+  while (exit2At !== -1) {
+    assert.ok(exit2At < applyAt, 'exit 2 встречается после начала наката');
+    exit2At = script.indexOf('exit 2', exit2At + 1);
+  }
+});
+
+test('инструкция комплекта: повторный запуск и переход между версиями', async () => {
+  const readme = renderKitReadme('снимок');
+  assert.match(readme, /## Переход между версиями/);
+  assert.match(readme, /Повторный запуск безопасен/);
+  assert.match(readme, /пустые цели и на цели предыдущей Версии модели/);
+  assert.match(readme, /существующие индексы не пересоздаются и получают новые/);
+  assert.match(readme, /более ранней, чем предыдущая/);
+  assert.doesNotMatch(readme, /поверх базы предыдущей не поддерживается/);
+  assert.match(readme, /opensearch-mapping\//);
+});
+
+test('сценарий наката: дополнения mapping идут после создания индексов', async () => {
+  const script = renderApplyScript();
+  const putIndexAt = script.indexOf('"$index_url"');
+  const mappingAt = script.indexOf('/_mapping');
+  assert.notEqual(putIndexAt, -1, 'создание индекса присутствует');
+  assert.notEqual(mappingAt, -1, 'дополнение mapping присутствует');
+  assert.ok(putIndexAt < mappingAt, 'дополнение mapping идёт после создания индексов');
+  assert.match(script, /--data-binary @"\$mapping_json"/);
+  assert.match(script, /mapping дополнено — \$mapping_applied/);
 });
 
 /** Состав комплекта с двоичным пакетом драйвера — материал тестов писателей и документа. */

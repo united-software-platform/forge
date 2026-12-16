@@ -28,6 +28,11 @@ export class VersionTimestamp {
     return new VersionTimestamp(parts.join(''));
   }
 
+  /** Отметка из 14 цифр имени файла — позднейшая точка базового комплекта. */
+  static fromDigits(digits: string): VersionTimestamp {
+    return new VersionTimestamp(digits);
+  }
+
   /** Шаг вперёд по календарю UTC — N минут. */
   plusMinutes(minutes: number): VersionTimestamp {
     return VersionTimestamp.fromInstant(new Date(this.toInstant().getTime() + minutes * 60_000));

@@ -211,3 +211,28 @@ test('отказ исполнителя — отказ с именем инст�
     reason: 'инструмент model_check: команда превысила предел ожидания 120 с',
   });
 });
+
+// Задача 6.1: путь base_kit вне корня — отказ, команда не выполняется.
+
+test('путь base_kit вне корня — отказ до запуска команды', async () => {
+  const { definitions, runner, invoke } = setup();
+  definitions.add('model_apply_data_output', (args) => {
+    const { project, base_kit } = args as { project: string; base_kit?: string };
+    return {
+      kind: 'command',
+      command: {
+        script: 'cli.ts',
+        args: base_kit === undefined ? [project] : [project, '--base-kit', base_kit],
+        timeoutMs: 120_000,
+      },
+      insecureTls: false,
+      paths: base_kit === undefined ? [project] : [project, base_kit],
+    };
+  });
+  const output = await invoke.execute({
+    name: 'model_apply_data_output',
+    args: { project: 'models/kwork', base_kit: '/tmp/base-kit' },
+  });
+  assert.equal(output.status, 'refused');
+  assert.deepEqual(runner.runs, [], 'команда не выполняется');
+});

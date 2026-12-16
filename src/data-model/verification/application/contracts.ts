@@ -106,19 +106,23 @@ export interface ApplyIndexFile {
 }
 
 /** Порт репетиции применения — механизмы «Наката» без изменения состояния:
- *  целевая база, проба Liquibase update-sql, перечень индексов и чтение
- *  Index JSON; адаптер над публичным входом «Наката» [DDD-025..026]. */
+ *  целевая база, проба Liquibase update-sql, перечень индексов, чтение
+ *  Index JSON и дополнений mapping; адаптер над публичным входом «Наката»
+ *  [DDD-025..026]. */
 export interface ApplyDataProbe {
   requireDatabase(): Promise<void>;
   previewMigrations(): Promise<MigrationPreview>;
   listIndices(): Promise<readonly string[]>;
   readIndexFiles(): Promise<readonly ApplyIndexFile[]>;
+  readMappingFiles(): Promise<readonly ApplyIndexFile[]>;
 }
 
 /** Вход Сверки 2: префикс индексов Проверочной базы данных — для имён
- *  индексов и сообщений вывода. */
+ *  индексов и сообщений вывода; имена индексов базового комплекта — когда
+ *  цель приведена к базовой Версии модели: на цели допустимы только они. */
 export interface CheckApplyDataInput {
   readonly indexPrefix: string;
+  readonly baseKitIndices?: readonly string[];
 }
 
 /** Выход Сверки 2 двух видов: applicable — применимы к обеим целям

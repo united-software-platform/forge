@@ -17,6 +17,7 @@ import {
 } from '../../../src/data-model/apply/domain/verification-database.ts';
 import type {
   ApplyDataSource,
+  ApplyDataFiles,
   IndexFile,
   Migrations,
   MigrationCommand,
@@ -81,7 +82,7 @@ class FakeDatabase implements VerificationDatabase {
   }
 }
 
-type IndicesAction = 'list' | 'remove' | 'create';
+type IndicesAction = 'list' | 'remove' | 'create' | 'applyMapping';
 
 class FakeIndices implements SearchIndices {
   readonly calls: IndicesAction[] = [];
@@ -89,8 +90,10 @@ class FakeIndices implements SearchIndices {
   failListWith: Error | undefined;
   failRemoveWith: Error | undefined;
   failCreateWith: Error | undefined;
+  failMappingWith: Error | undefined;
   removed: readonly string[] = [];
   created: readonly string[] = [];
+  mapped: readonly string[] = [];
 
   async list(): Promise<readonly string[]> {
     this.calls.push('list');
@@ -116,6 +119,14 @@ class FakeIndices implements SearchIndices {
     }
     this.created = [...this.created, indexName];
   }
+
+  async applyMapping(indexName: string): Promise<void> {
+    this.calls.push('applyMapping');
+    if (this.failMappingWith !== undefined) {
+      throw this.failMappingWith;
+    }
+    this.mapped = [...this.mapped, indexName];
+  }
 }
 
 class FakeMigrations implements Migrations {
@@ -130,13 +141,14 @@ class FakeMigrations implements Migrations {
 
 class FakeDataSource implements ApplyDataSource {
   files: readonly IndexFile[] = [];
+  mappings: readonly IndexFile[] = [];
   failWith: Error | undefined;
 
-  async read(): Promise<readonly IndexFile[]> {
+  async read(): Promise<ApplyDataFiles> {
     if (this.failWith !== undefined) {
       throw this.failWith;
     }
-    return this.files;
+    return { indices: this.files, mappings: this.mappings };
   }
 }
 
@@ -249,7 +261,7 @@ test('apply: успех — обе цели применены, итоговая
   assert.deepEqual(indices.created, ['forge_verification_customer', 'forge_verification_order']);
   assert.deepEqual(output.outText, [
     'Цель postgresql: данные наката применены в базу forge_verification.\n',
-    'Данные наката применены ко всем целям: PostgreSQL — база forge_verification; OpenSearch — индексов создано: 2.\n',
+    'Данные наката применены ко всем целям: PostgreSQL — база forge_verification; OpenSearch — индексов создано: 2, пропущено: 0, mapping дополнено: 0.\n',
   ]);
 });
 
@@ -339,4 +351,97 @@ test('clean: оставшиеся индексы — not-applied с именам
   const run = await new CleanVerificationDatabaseUseCase({ database, indices, output }).execute(input());
   assert.deepEqual(run, { status: 'not-applied' });
   assert.match(output.errText.join(''), /Индекс forge_verification_order не удалён: HTTP 500Boom/);
+});
+
+// Задачи 4.1–4.2: подготовка с базовым комплектом приводит цель к базовой
+// Версии модели; Накат создаёт только отсутствующие индексы и применяет
+// дополнения mapping.
+
+test('prepare с базовым комплектом: цель приведена к базовой Версии модели', async () => {
+  const output = new MemoryOutput();
+  const database = new FakeDatabase();
+  const indices = new FakeIndices();
+  const baseKitMigrations = new FakeMigrations();
+  const run = await new PrepareVerificationDatabaseUseCase({
+    database,
+    indices,
+    output,
+    baseKitMigrations,
+  }).execute({
+    ...input(),
+    baseKit: {
+      changelogFile: 'base-kit/changelogs/root-changelog.xml',
+      indices: [
+        { name: 'customer', body: '{"mappings":{}}' },
+        { name: 'order', body: '{"mappings":{}}' },
+      ],
+    },
+  });
+  assert.deepEqual(run, { status: 'done' });
+  assert.deepEqual(baseKitMigrations.commands, ['update'], 'changeset базового комплекта применены');
+  assert.deepEqual(indices.created, ['forge_verification_customer', 'forge_verification_order']);
+  assert.match(output.outText.join(''), /Проверочная база данных приведена к базовой Версии модели/);
+});
+
+test('prepare с базовым комплектом: отказ применения — ошибка окружения с выводом', async () => {
+  const output = new MemoryOutput();
+  const indices = new FakeIndices();
+  const baseKitMigrations = new FakeMigrations();
+  baseKitMigrations.result = { code: 1, output: 'Liquibase refused' };
+  await assert.rejects(
+    new PrepareVerificationDatabaseUseCase({
+      database: new FakeDatabase(),
+      indices,
+      output,
+      baseKitMigrations,
+    }).execute({
+      ...input(),
+      baseKit: {
+        changelogFile: 'base-kit/changelogs/root-changelog.xml',
+        indices: [],
+      },
+    }),
+    /Базовый комплект не применился: liquibase update дал код 1/,
+  );
+  assert.deepEqual(indices.created, [], 'после отказа Liquibase индексы не создаются');
+});
+
+test('apply: существующий индекс пропущен, дополнение mapping применено', async () => {
+  const output = new MemoryOutput();
+  const indices = new FakeIndices();
+  indices.existing = ['forge_verification_customer'];
+  const dataSource = new FakeDataSource();
+  dataSource.files = indicesFiles();
+  dataSource.mappings = [{ name: 'customer', body: '{"properties":{"vip":{"type":"boolean"}}}' }];
+  const run = await new ApplyToVerificationDatabaseUseCase({
+    database: new FakeDatabase(),
+    indices,
+    migrations: new FakeMigrations(),
+    dataSource,
+    output,
+  }).execute(input());
+  assert.deepEqual(run, { status: 'done' });
+  assert.deepEqual(indices.created, ['forge_verification_order'], 'создан только отсутствующий');
+  assert.deepEqual(indices.mapped, ['forge_verification_customer'], 'mapping дополнен у существующего');
+  const text = output.outText.join('');
+  assert.match(text, /индекс forge_verification_customer уже существует — пропущен/);
+  assert.match(text, /mapping дополнено: 1/);
+});
+
+test('apply: отказ дополнения mapping — not-applied, реляционная цель применена', async () => {
+  const output = new MemoryOutput();
+  const indices = new FakeIndices();
+  indices.failMappingWith = new Error('HTTP 400 conflict');
+  const dataSource = new FakeDataSource();
+  dataSource.files = indicesFiles();
+  dataSource.mappings = [{ name: 'customer', body: '{"properties":{"vip":{"type":"boolean"}}}' }];
+  const run = await new ApplyToVerificationDatabaseUseCase({
+    database: new FakeDatabase(),
+    indices,
+    migrations: new FakeMigrations(),
+    dataSource,
+    output,
+  }).execute(input());
+  assert.deepEqual(run, { status: 'not-applied' });
+  assert.match(output.errText.join(''), /Цель postgresql применена; цель opensearch: дополнение mapping индекса forge_verification_customer не применилось/);
 });

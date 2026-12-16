@@ -30,6 +30,7 @@ import { DirectoryApplyDataSource } from './infrastructure/verification-database
 import { ProcessRunOutput } from './infrastructure/run-output.ts';
 import { DirectoryResultWriter } from './infrastructure/result-writer.ts';
 import { DirectoryLayoutSource } from './infrastructure/kit/source.ts';
+import { DirectoryBaseKitMaterial, DirectoryBaseKitSource } from './infrastructure/base-kit-source.ts';
 import { DirectoryKitWriter } from './infrastructure/kit/writer.ts';
 import { MemoryKitWriter } from './infrastructure/kit/memory-writer.ts';
 import { kitDocument } from './infrastructure/kit/document.ts';
@@ -66,6 +67,7 @@ try {
       'index-prefix': { type: 'string' },
       dest: { type: 'string' },
       stdout: { type: 'boolean' },
+      'base-kit': { type: 'string' },
     },
     allowPositionals: true,
     strict: true,
@@ -104,12 +106,24 @@ function flag(name: string): boolean {
 }
 
 // Флаги подкоманды: --database и --index-prefix — флаги Наката, --dest
-// и --stdout — флаги export; флаг без своей подкоманды — ошибка вызова.
+// и --stdout — флаги export, --base-kit — флаги вывода, export и prepare;
+// флаг без своей подкоманды — ошибка вызова.
 if (subcommand === undefined && (option('database') !== undefined || option('index-prefix') !== undefined)) {
   failUsage(`подкоманда не задана (${RUN_USAGE})`);
 }
 if (subcommand !== 'export' && (option('dest') !== undefined || flag('stdout'))) {
   failUsage(`флаги --dest и --stdout принимает только подкоманда export (${RUN_USAGE})`);
+}
+if (
+  subcommand !== undefined &&
+  subcommand !== 'export' &&
+  subcommand !== 'prepare' &&
+  option('base-kit') !== undefined
+) {
+  failUsage('флаг --base-kit принимают вывод данных наката, export и prepare');
+}
+if (argv.filter((arg) => arg === '--base-kit' || arg.startsWith('--base-kit=')).length > 1) {
+  failUsage('флаг --base-kit задаётся один раз');
 }
 
 // --- Накат в Проверочную базу данных --------------------------------------
@@ -159,13 +173,41 @@ if (subcommand !== undefined && RUN_SUBCOMMANDS.has(subcommand)) {
     });
     const dataSource = new DirectoryApplyDataSource({ forgeRoot, projectDir });
 
+    // Материал базового комплекта: читается до обращения к службам —
+    // неполный комплект отказывает кодом 2 раньше всякой подготовки.
+    const baseKitDir = subcommand === 'prepare' ? option('base-kit') : undefined;
+    const baseKitMaterial = baseKitDir === undefined
+      ? undefined
+      : await new DirectoryBaseKitMaterial(resolve(forgeRoot, baseKitDir)).read();
+    const baseKitMigrations = baseKitDir === undefined
+      ? undefined
+      : new LiquibaseMigrations({
+          forgeRoot,
+          projectDir,
+          ...(baseKitMaterial === undefined ? {} : { baseKitChangelogPath: baseKitMaterial.changelogFile }),
+          host: '127.0.0.1',
+          port: serviceEnv.pgPort,
+          user: 'postgres',
+          password: serviceEnv.postgresPassword,
+          database: database.value,
+          output,
+        });
+
     let run: VerificationRunOutput;
     switch (subcommand) {
       case 'ping':
         run = await new PingVerificationDatabaseUseCase({ database: verificationDatabase, indices, output }).execute(runInput);
         break;
       case 'prepare':
-        run = await new PrepareVerificationDatabaseUseCase({ database: verificationDatabase, indices, output }).execute(runInput);
+        run = await new PrepareVerificationDatabaseUseCase({
+          database: verificationDatabase,
+          indices,
+          output,
+          ...(baseKitMigrations === undefined ? {} : { baseKitMigrations }),
+        }).execute({
+          ...runInput,
+          ...(baseKitMaterial === undefined ? {} : { baseKit: baseKitMaterial }),
+        });
         break;
       case 'apply':
         run = await new ApplyToVerificationDatabaseUseCase({
@@ -195,6 +237,17 @@ if (subcommand !== undefined && RUN_SUBCOMMANDS.has(subcommand)) {
 // --- Вывод данных наката и экспорт комплекта — прежние вызовы -------------
 
 const resultDir = resolve(projectArg ?? '.');
+
+/** Опции источника раскладки экспорта: каталог результата, пакеты драйвера
+ *  и — с флагом — каталог базового комплекта относительно корня forge. */
+function exportLayoutOptions(): { readonly resultDir: string; readonly liquibaseLibsDir: string; readonly baseKitDir?: string } {
+  const baseKitDir = option('base-kit');
+  return {
+    resultDir,
+    liquibaseLibsDir: resolve('liquibase_libs'),
+    ...(baseKitDir === undefined ? {} : { baseKitDir: resolve(forgeRoot, baseKitDir) }),
+  };
+}
 // Форма комплекта: каталог (--dest) или документ в стандартный вывод (--stdout).
 const documentForm = subcommand === 'export' && flag('stdout');
 
@@ -209,11 +262,13 @@ if (subcommand === 'export' && option('dest') !== undefined && documentForm) {
 
 try {
   if (subcommand !== 'export') {
+    const baseKitDir = option('base-kit');
     const useCase = new ApplyDataOutputUseCase({
       modelReader: createModelReader(resultDir),
       configReader: createConfigReader(resultDir),
       resultWriter: new DirectoryResultWriter(resultDir),
       clock: new SystemClock(),
+      ...(baseKitDir === undefined ? {} : { baseKitSource: new DirectoryBaseKitSource(resolve(forgeRoot, baseKitDir)) }),
       postgresqlAdapter: new LiquibaseChangelogAdapter(),
       opensearchAdapter: new OpensearchIndexAdapter(),
     });
@@ -232,6 +287,11 @@ try {
       process.exit(0);
     }
 
+    if (output.status === 'no-additions') {
+      process.stderr.write('Дополнений нет: черновик не отличается от базового комплекта.\n');
+      process.exit(1);
+    }
+
     for (const file of output.files) {
       console.log(`записан ${file}`);
     }
@@ -242,9 +302,9 @@ try {
     // Документом: та же сборка комплекта писателем в память, файлы не записываются.
     const writer = new MemoryKitWriter();
     const output = await new ExportApplyDataKitUseCase({
-      layoutSource: new DirectoryLayoutSource({ resultDir, liquibaseLibsDir: resolve('liquibase_libs') }),
+      layoutSource: new DirectoryLayoutSource(exportLayoutOptions()),
       kitWriter: writer,
-    }).execute({ origin: resultDir });
+    }).execute({ origin: resultDir, ...(option('base-kit') === undefined ? {} : { expectsBaseKit: true }) });
 
     if (output.status === 'incomplete') {
       process.stderr.write(`Данные наката неполны: нет ${output.missing}\n`);
@@ -256,13 +316,10 @@ try {
   } else {
     const dest = option('dest') as string;
     const exportUseCase = new ExportApplyDataKitUseCase({
-      layoutSource: new DirectoryLayoutSource({
-        resultDir,
-        liquibaseLibsDir: resolve('liquibase_libs'),
-      }),
+      layoutSource: new DirectoryLayoutSource(exportLayoutOptions()),
       kitWriter: new DirectoryKitWriter(dest),
     });
-    const output = await exportUseCase.execute({ origin: resultDir });
+    const output = await exportUseCase.execute({ origin: resultDir, ...(option('base-kit') === undefined ? {} : { expectsBaseKit: true }) });
 
     if (output.status === 'incomplete') {
       process.stderr.write(`Данные наката неполны: нет ${output.missing}\n`);

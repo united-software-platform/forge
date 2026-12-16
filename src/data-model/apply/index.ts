@@ -17,6 +17,7 @@ import { PostgresqlAdminVerificationDatabase } from './infrastructure/verificati
 import { OpensearchVerificationIndices } from './infrastructure/verification-database/opensearch-indices.ts';
 import { LiquibaseMigrations } from './infrastructure/verification-database/liquibase-migrations.ts';
 import { DirectoryApplyDataSource } from './infrastructure/verification-database/apply-data-source.ts';
+import { DirectoryBaseKitMaterial } from './infrastructure/base-kit-source.ts';
 
 export { postgresColumnType } from './domain/postgresql.ts';
 export { opensearchPropertyType } from './domain/opensearch.ts';
@@ -56,11 +57,13 @@ const forgeRoot = resolve(import.meta.dirname, '../../..');
 
 /** Сборка сценария экспорта комплекта с файловыми реализациями портов:
  *  раскладка читается из каталога результата (проект или снимок), пакеты
- *  драйвера — из liquibase_libs/ каталога запуска, комплект пишется в dest. */
+ *  драйвера — из liquibase_libs/ каталога запуска, комплект пишется в dest;
+ *  с базовым комплектом — накопительная сборка. */
 export function createApplyDataKitExport(options: {
   readonly resultDir: string;
   readonly liquibaseLibsDir: string;
   readonly destDir: string;
+  readonly baseKitDir?: string;
 }): ExportApplyDataKitUseCase {
   return new ExportApplyDataKitUseCase({
     layoutSource: new DirectoryLayoutSource(options),
@@ -70,12 +73,13 @@ export function createApplyDataKitExport(options: {
 
 /** Сборка комплекта в память — для операции «Версионирование»: та же
  *  проверка полноты Данных наката и та же сборка, файлы остаются в памяти,
- *  на диск ничего не пишется. */
+ *  на диск ничего не пишется; с базовым комплектом — накопительная сборка. */
 export function createApplyDataKitMemoryExport(options: {
   readonly resultDir: string;
   readonly liquibaseLibsDir: string;
+  readonly baseKitDir?: string;
 }): {
-  assemble(input: { readonly origin: string }): Promise<ExportApplyDataKitOutput>;
+  assemble(input: { readonly origin: string; readonly expectsBaseKit?: boolean }): Promise<ExportApplyDataKitOutput>;
   files(): readonly KitFile[];
 } {
   const writer = new MemoryKitWriter();
@@ -130,6 +134,14 @@ export function createApplyRehearsal(options: {
     requireDatabase: () => verificationDatabase.requireTarget(),
     previewMigrations: () => migrations.run('update-sql'),
     listIndices: () => indices.list(),
-    readIndexFiles: () => dataSource.read(),
+    readIndexFiles: async () => (await dataSource.read()).indices,
+    readMappingFiles: async () => (await dataSource.read()).mappings,
   };
+}
+
+/** Материал базового комплекта для Сверки 2: корневой changelog обязан быть;
+ *  возвращает имена его индексов — какие индексы на цели ожидаемы. */
+export async function readBaseKitIndices(baseKitDir: string): Promise<readonly string[]> {
+  const material = await new DirectoryBaseKitMaterial(resolve(baseKitDir)).read();
+  return material.indices.map((file) => file.name);
 }

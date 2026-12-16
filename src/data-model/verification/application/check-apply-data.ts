@@ -29,10 +29,11 @@ export class CheckApplyDataUseCase {
 
   async execute(input: CheckApplyDataInput): Promise<CheckApplyDataOutput> {
     const files = await this.deps.probe.readIndexFiles();
+    const mappings = await this.deps.probe.readMappingFiles();
     await this.deps.probe.requireDatabase();
 
     const postgresqlApplicable = await this.checkPostgresql();
-    const opensearchApplicable = await this.checkOpensearch(files, input.indexPrefix);
+    const opensearchApplicable = await this.checkOpensearch(files, mappings, input);
 
     if (!postgresqlApplicable || !opensearchApplicable) {
       this.deps.reporter.err('Сверка 2: данные наката не применимы к целям.\n');
@@ -64,12 +65,18 @@ export class CheckApplyDataUseCase {
   }
 
   /** Поисковая цель — статическая: штатного dry-run у цели нет. Index JSON
-   *  разбирается и описывает mappings.properties; цель пуста — индексов
-   *  с префиксом нет. Возвращает false, когда данные не применимы. */
-  private async checkOpensearch(files: readonly ApplyIndexFile[], indexPrefix: string): Promise<boolean> {
+   *  и дополнения mapping разбираются и описывают свойства; без базового
+   *  комплекта цель пуста — индексов с префиксом нет; с базовым комплектом
+   *  на цели допустимы только его индексы. Возвращает false, когда данные
+   *  не применимы. */
+  private async checkOpensearch(
+    files: readonly ApplyIndexFile[],
+    mappings: readonly ApplyIndexFile[],
+    input: CheckApplyDataInput,
+  ): Promise<boolean> {
     const problems: string[] = [];
     for (const file of files) {
-      const label = `${indexPrefix}${file.name}`;
+      const label = `${input.indexPrefix}${file.name}`;
       let body: unknown;
       try {
         body = JSON.parse(file.body);
@@ -82,13 +89,56 @@ export class CheckApplyDataUseCase {
         problems.push(`${label}: в Index JSON нет mappings.properties`);
         continue;
       }
-      const fields = Object.entries(properties as Record<string, { type?: unknown }>).map(
-        ([name, definition]) => `${name}:${typeof definition.type === 'string' ? definition.type : '?'}`,
-      );
-      this.deps.reporter.out(`Будет создан индекс ${label}: ${fields.join(', ')}\n`);
     }
-    for (const indexName of await this.deps.probe.listIndices()) {
-      problems.push(`${indexName}: индекс уже есть в Проверочной базе данных`);
+    for (const mapping of mappings) {
+      const label = `${input.indexPrefix}${mapping.name}`;
+      let body: unknown;
+      try {
+        body = JSON.parse(mapping.body);
+      } catch (error) {
+        problems.push(`${label}: дополнение mapping не разбирается — ${error instanceof Error ? error.message : String(error)}`);
+        continue;
+      }
+      const properties = (body as { properties?: unknown } | null)?.properties;
+      if (typeof properties !== 'object' || properties === null) {
+        problems.push(`${label}: в дополнении mapping нет properties`);
+      }
+    }
+
+    const existing = await this.deps.probe.listIndices();
+    if (input.baseKitIndices === undefined) {
+      for (const indexName of existing) {
+        problems.push(`${indexName}: индекс уже есть в Проверочной базе данных`);
+      }
+      if (problems.length > 0) {
+        for (const problem of problems) {
+          this.deps.reporter.err(`${problem}\n`);
+        }
+        this.deps.reporter.out('Цель opensearch: данные наката не применимы.\n');
+        return false;
+      }
+      for (const file of files) {
+        const label = `${input.indexPrefix}${file.name}`;
+        const body = JSON.parse(file.body) as { mappings?: { properties?: Record<string, { type?: unknown }> } };
+        const fields = Object.entries(body.mappings?.properties ?? {}).map(
+          ([name, definition]) => `${name}:${typeof definition.type === 'string' ? definition.type : '?'}`,
+        );
+        this.deps.reporter.out(`Будет создан индекс ${label}: ${fields.join(', ')}\n`);
+      }
+      this.deps.reporter.out(
+        'Цель opensearch: Index JSON разбирается и описывает mapping, цель пуста — данные наката применимы; ' +
+          'проверка статическая: штатного dry-run у цели нет.\n',
+      );
+      return true;
+    }
+
+    // Цель на базовой Версии модели: допустимы только индексы базового
+    // комплекта — существующие названы дополняемыми, отсутствующие создаваемыми.
+    const expected = new Set(input.baseKitIndices.map((name) => `${input.indexPrefix}${name}`));
+    for (const indexName of existing) {
+      if (!expected.has(indexName)) {
+        problems.push(`${indexName}: индекс вне базового комплекта — на цели допустимы только индексы базового комплекта`);
+      }
     }
     if (problems.length > 0) {
       for (const problem of problems) {
@@ -97,9 +147,19 @@ export class CheckApplyDataUseCase {
       this.deps.reporter.out('Цель opensearch: данные наката не применимы.\n');
       return false;
     }
+    for (const file of files) {
+      const label = `${input.indexPrefix}${file.name}`;
+      const line = expected.has(label)
+        ? `Индекс ${label} существует — будет дополнен mapping`
+        : `Будет создан индекс ${label}`;
+      this.deps.reporter.out(`${line}\n`);
+    }
+    for (const mapping of mappings) {
+      this.deps.reporter.out(`Дополнение mapping ${input.indexPrefix}${mapping.name}\n`);
+    }
     this.deps.reporter.out(
-      'Цель opensearch: Index JSON разбирается и описывает mapping, цель пуста — данные наката применимы; ' +
-        'проверка статическая: штатного dry-run у цели нет.\n',
+      'Цель opensearch: цель на базовой Версии модели — индексы базового комплекта на месте, ' +
+        'данные наката применимы; проверка статическая: штатного dry-run у цели нет.\n',
     );
     return true;
   }

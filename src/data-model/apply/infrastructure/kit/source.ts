@@ -27,16 +27,37 @@ async function walkFiles(root: string, dir = root): Promise<KitFile[]> {
 export class DirectoryLayoutSource implements ApplyDataLayoutSource {
   private readonly resultDir: string;
   private readonly liquibaseLibsDir: string;
+  private readonly baseKitDir: string | undefined;
 
-  constructor(options: { readonly resultDir: string; readonly liquibaseLibsDir: string }) {
+  constructor(options: {
+    readonly resultDir: string;
+    readonly liquibaseLibsDir: string;
+    readonly baseKitDir?: string;
+  }) {
     this.resultDir = resolve(options.resultDir);
     this.liquibaseLibsDir = resolve(options.liquibaseLibsDir);
+    this.baseKitDir = options.baseKitDir === undefined ? undefined : resolve(options.baseKitDir);
   }
 
   async read(): Promise<ApplyDataLayout> {
     const dataFiles = await walkFiles(await this.resolveLayoutRoot());
     const driverFiles = await this.readDriverFiles();
-    return { dataFiles, driverFiles };
+    const baseKitFiles = this.baseKitDir === undefined ? undefined : await this.readBaseKitFiles();
+    return { dataFiles, driverFiles, ...(baseKitFiles === undefined ? {} : { baseKitFiles }) };
+  }
+
+  /** Базовый комплект: changeset, Index JSON и дополнения mapping — без
+   *  драйвера, инструкции, сценария и манифеста; отсутствующая область —
+   *  пуста (комплект прежней Версии модели без дополнений mapping). */
+  private async readBaseKitFiles(): Promise<KitFile[]> {
+    const files: KitFile[] = [];
+    for (const area of ['changelogs', 'opensearch', 'opensearch-mapping'] as const) {
+      const areaDir = join(this.baseKitDir as string, area);
+      const areaStat = await stat(areaDir).catch(() => undefined);
+      if (areaStat?.isDirectory() !== true) continue;
+      files.push(...(await walkFiles(areaDir)).map((file) => ({ path: `${area}/${file.path}`, bytes: file.bytes })));
+    }
+    return files;
   }
 
   /** Проект — раскладка в apply-data/; снимок — раскладка в самом каталоге. */

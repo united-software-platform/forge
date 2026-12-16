@@ -48,6 +48,10 @@ export class ApplyDataProbeAdapter implements ApplyDataProbe {
   async readIndexFiles(): Promise<readonly ApplyIndexFile[]> {
     return this.rehearsal.readIndexFiles();
   }
+
+  async readMappingFiles(): Promise<readonly ApplyIndexFile[]> {
+    return this.rehearsal.readMappingFiles();
+  }
 }
 
 /** Вывод Сверки 2 на потоки процесса команды. */

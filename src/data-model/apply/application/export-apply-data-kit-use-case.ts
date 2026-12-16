@@ -2,9 +2,11 @@
 // execute [CLAR-008]: прочитать раскладку, проверить полноту Данных наката
 // правилом Домена и передать файлы писателю комплекта [CLAR-012..013].
 // Раскладку и запись выполняет Инфраструктура через порты; копирование —
-// байт-в-байт, каталог результата сценарий не меняет [CLAR-016].
+// байт-в-байт, каталог результата сценарий не меняет [CLAR-016]. С базовым
+// комплектом полнота проверяется и у него: корневой changelog обязан быть —
+// по нему применяются changeset прежней Версии модели.
 
-import { missingApplyDataPart } from '../domain/kit-contents.ts';
+import { missingApplyDataPart, missingBaseKitPart } from '../domain/kit-contents.ts';
 import type {
   ApplyDataLayoutSource,
   KitManifest,
@@ -23,6 +25,9 @@ export interface ExportApplyDataKitDeps {
 export interface ExportApplyDataKitInput {
   /** Происхождение комплекта для манифеста. */
   readonly origin: string;
+  /** Экспорт с базовым комплектом: накопительный комплект — файлы базового
+   *  комплекта переходят в него на прежних путях. */
+  readonly expectsBaseKit?: boolean;
 }
 
 export class ExportApplyDataKitUseCase {
@@ -39,11 +44,18 @@ export class ExportApplyDataKitUseCase {
     if (missing !== undefined) {
       return { status: 'incomplete', missing };
     }
+    if (input.expectsBaseKit === true) {
+      const baseKitMissing = missingBaseKitPart((layout.baseKitFiles ?? []).map((file) => file.path));
+      if (baseKitMissing !== undefined) {
+        return { status: 'incomplete', missing: `базового комплекта — ${baseKitMissing}` };
+      }
+    }
 
     const manifest = await this.deps.kitWriter.write({
       origin: input.origin,
       dataFiles: layout.dataFiles,
       driverFiles: layout.driverFiles,
+      ...(layout.baseKitFiles === undefined ? {} : { baseKitFiles: layout.baseKitFiles }),
     });
     return { status: 'written', manifest };
   }

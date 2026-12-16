@@ -67,19 +67,40 @@ export class PublishVersionUseCase {
       return { status: 'refused', reason: `для публикации нет ${missing}` };
     }
 
-    // Комплект Данных наката — сборкой «Наката» в память, в kit/ версии.
+    // Изменённое Изменение модели: публикация требует последнюю базовую
+    // Версию модели — после открытия опубликована более поздняя, и дополнения
+    // выведены против прежней; комплект собрался бы неполным.
+    if (record.baseVersion !== undefined && latest !== null && latest.version !== record.baseVersion) {
+      return {
+        status: 'refused',
+        reason:
+          `базовая Версия модели ${record.baseVersion} не последняя — опубликована Версия модели ${latest.version}; ` +
+          'дополнения выведены против прежней базовой Версии модели, откройте Изменение модели заново',
+      };
+    }
+
+    // Комплект Данных наката — сборкой «Наката» в память; изменённое
+    // Изменение модели собирает накопительный комплект: базовый комплект
+    // из base/kit/ переходит в него на прежних путях. Комплект раскладывается
+    // по местам: changeset — kit/changelogs/objects/** — в историю наката,
+    // прочее — в файлы Версии модели.
     const kitExport = this.deps.kitExport(input.workDir);
-    const kitOutput = await kitExport.assemble({ origin: versionRoot });
+    const kitOutput = await kitExport.assemble({
+      origin: versionRoot,
+      ...(record.baseVersion === undefined ? {} : { expectsBaseKit: true }),
+    });
     if (kitOutput.status === 'incomplete') {
       return { status: 'refused', reason: `Данные наката неполны: нет ${kitOutput.missing}` };
     }
 
+    const kitFiles = kitExport.files().map((file) => ({ path: `kit/${file.path}`, bytes: file.bytes }));
     const published = await this.deps.storage.publishVersion({
       model: record.model,
       version,
+      history: kitFiles.filter((file) => file.path.startsWith('kit/changelogs/objects/')),
       files: [
         ...moduleFiles.map((file) => ({ path: `model/${file.path}`, bytes: file.bytes })),
-        ...kitExport.files().map((file) => ({ path: `kit/${file.path}`, bytes: file.bytes })),
+        ...kitFiles.filter((file) => !file.path.startsWith('kit/changelogs/objects/')),
       ],
     });
     await this.deps.workingCopies.markPublished(input.workDir, version, published.manifestSha256);

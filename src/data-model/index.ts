@@ -19,6 +19,7 @@ export type {
   ModelSource,
 } from './domain/source.ts';
 export type { Violation } from './domain/violation.ts';
+export { compareViolations } from './domain/violation.ts';
 export { buildModel } from './domain/rules.ts';
 export type { BuildModelResult } from './domain/rules.ts';
 export { toSnakeCase } from './domain/naming.ts';

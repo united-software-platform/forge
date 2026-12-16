@@ -103,7 +103,11 @@ test('манифест: каждый файл с SHA-256 и размером, к
 
   assert.equal(manifest.applyCommands.length, 2);
   assert.ok(manifest.applyCommands.some((c) => c.target === 'postgresql' && c.command.includes('liquibase update')));
-  assert.ok(manifest.applyCommands.some((c) => c.target === 'opensearch' && c.command.includes('PUT')));
+  const opensearchCommand = manifest.applyCommands.find((c) => c.target === 'opensearch');
+  assert.ok(opensearchCommand !== undefined, 'команда цели opensearch названа');
+  assert.ok(opensearchCommand.command.includes('HEAD'), 'команда цели opensearch описывает HEAD');
+  assert.ok(opensearchCommand.command.includes('404'), 'команда цели opensearch называет код 404');
+  assert.ok(opensearchCommand.command.includes('PUT'), 'команда цели opensearch описывает PUT');
   assert.ok(manifest.consumerParameters.length >= 9, 'параметры потребителя названы');
   assert.ok(manifest.consumerParameters.some((p) => p.name === 'LIQUIBASE_COMMAND_PASSWORD'));
   const writtenManifest = JSON.parse(await readFile(join(dest, 'manifest.json'), 'utf8'));
@@ -193,5 +197,99 @@ test('комплект в памяти равен комплекту в ката
     }
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+/** Раскладка с базовым комплектом: файлы вывода-дополнений и файлы базового. */
+function baseKitLayout(): {
+  readonly dataFiles: readonly KitFile[];
+  readonly driverFiles: readonly KitFile[];
+  readonly baseKitFiles: readonly KitFile[];
+} {
+  return {
+    dataFiles: [
+      dataFile('changelogs/root-changelog.xml', new TextEncoder().encode('<databaseChangeLog/>')),
+      dataFile('changelogs/objects/types/Version20261211000000_update_type_role_add_value_role_guest.sql'),
+      dataFile('changelogs/objects/tables/Version20261211000200_create_table_shipment.sql'),
+      dataFile('opensearch/order.json', new TextEncoder().encode('{"mappings":{"properties":{"a":{}}}}')),
+      dataFile('opensearch/shipment.json'),
+      dataFile('opensearch-mapping/order.json', new TextEncoder().encode('{\n  "properties": {\n    "vip": {\n      "type": "boolean"\n    }\n  }\n}\n')),
+    ],
+    driverFiles: [driverFile('postgresql-42.7.14.jar')],
+    baseKitFiles: [
+      dataFile('changelogs/root-changelog.xml', new TextEncoder().encode('<databaseChangeLog-прошлый/>')),
+      dataFile('changelogs/objects/types/Version20261210000000_create_type_role.sql', BINARY_BYTES),
+      dataFile('changelogs/objects/tables/Version20261210000100_create_table_order.sql'),
+      dataFile('opensearch/order.json', new TextEncoder().encode('{"mappings":{"properties":{"старое":{}}}}')),
+      dataFile('opensearch-mapping/order.json', new TextEncoder().encode('{\n  "properties": {\n    "note": {\n      "type": "text"\n    }\n  }\n}\n')),
+    ],
+  };
+}
+
+test('комплект с базовым комплектом: changeset на прежних путях, дополнения рядом, корень по видам', async () => {
+  const dest = await makeDest();
+  const layout = baseKitLayout();
+  const useCase = new ExportApplyDataKitUseCase({
+    layoutSource: { read: async () => layout },
+    kitWriter: new DirectoryKitWriter(dest),
+  });
+
+  const output = await useCase.execute({ origin: 'версия 3', expectsBaseKit: true });
+  assert.equal(output.status, 'written');
+
+  // Changeset базового комплекта — байт-в-байт на прежних путях.
+  const baseChangeset = layout.baseKitFiles.find((file) => file.path.endsWith('create_type_role.sql'));
+  const writtenBase = await readFile(join(dest, 'changelogs/objects/types/Version20261210000000_create_type_role.sql'));
+  assert.ok(writtenBase.equals(Buffer.from(baseChangeset?.bytes ?? new Uint8Array())), 'байты базового changeset');
+
+  // Корневой changelog — заново по непустым видам объединения, не из базового.
+  const root = await readFile(join(dest, 'changelogs/root-changelog.xml'), 'utf8');
+  assert.match(root, /objects\/types/);
+  assert.match(root, /objects\/tables/);
+  assert.doesNotMatch(root, /databaseChangeLog-прошлый/);
+
+  // Дополнения mapping — одним файлом со свойствами обоих.
+  const mapping = JSON.parse(await readFile(join(dest, 'opensearch-mapping/order.json'), 'utf8'));
+  assert.deepEqual(Object.keys(mapping.properties), ['note', 'vip']);
+
+  // Манифест перечисляет всё без дублей путей.
+  const paths = (await readdir(dest, { recursive: true, withFileTypes: true }))
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name).slice(dest.length + 1));
+  assert.equal(new Set(paths).size, paths.length, 'дублей путей нет');
+});
+
+test('базовый комплект неполон — отказ с именем отсутствующего', async () => {
+  const dest = await makeDest();
+  const layout = baseKitLayout();
+  const useCase = new ExportApplyDataKitUseCase({
+    layoutSource: {
+      read: async () => ({
+        dataFiles: layout.dataFiles,
+        driverFiles: layout.driverFiles,
+        baseKitFiles: layout.baseKitFiles.filter((file) => file.path !== 'changelogs/root-changelog.xml'),
+      }),
+    },
+    kitWriter: new DirectoryKitWriter(dest),
+  });
+
+  const output = await useCase.execute({ origin: 'x', expectsBaseKit: true });
+  assert.deepEqual(output, { status: 'incomplete', missing: 'базового комплекта — changelogs/root-changelog.xml' });
+  assert.deepEqual(await readdir(dest), [], 'комплект не записан');
+});
+
+test('без базового комплекта комплект байт-в-байт прежний', async () => {
+  const dest = await makeDest();
+  const layout = fullLayout();
+  const useCase = new ExportApplyDataKitUseCase({
+    layoutSource: fakeSource(layout),
+    kitWriter: new DirectoryKitWriter(dest),
+  });
+
+  const output = await useCase.execute({ origin: 'снимок' });
+  assert.equal(output.status, 'written');
+  for (const file of layout.dataFiles) {
+    const written = await readFile(join(dest, file.path));
+    assert.ok(written.equals(Buffer.from(file.bytes)), `байт-в-байт: ${file.path}`);
   }
 });

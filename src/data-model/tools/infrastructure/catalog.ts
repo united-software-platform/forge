@@ -158,24 +158,30 @@ export const TOOL_CATALOG: readonly CatalogDefinition[] = [
   define(
     'model_apply_data_output',
     'Вывести данные наката',
-    'Превращает Модель данных в Данные наката: Liquibase changelog для PostgreSQL, Index JSON для OpenSearch. Возвращает код возврата и перечень записанных файлов.',
-    z.strictObject({ project: z.string() }),
-    (value: { project: string }) =>
-      command(APPLY_CLI, [value.project], SHORT_TIMEOUT_MS, {
+    'Превращает Модель данных в Данные наката: Liquibase changelog для PostgreSQL, Index JSON для OpenSearch. С аргументом base_kit — каталогом комплекта базовой Версии модели — выводит только дополнения к уже сгенерированному. Возвращает код возврата и перечень записанных файлов.',
+    z.strictObject({ project: z.string(), base_kit: z.string().optional() }),
+    (value: { project: string; base_kit?: string }) => {
+      const args = [value.project];
+      optional(args, '--base-kit', value.base_kit);
+      return command(APPLY_CLI, args, SHORT_TIMEOUT_MS, {
         insecureTls: false,
-        paths: [value.project],
-      }),
+        paths: value.base_kit === undefined ? [value.project] : [value.project, value.base_kit],
+      });
+    },
   ),
   define(
     'model_apply_data_export',
     'Экспортировать комплект данных наката',
-    'Собирает из выведенных Данных наката комплект для применения без forge. Каталог комплекта — внутри корня forge. Возвращает код возврата и место комплекта.',
-    z.strictObject({ project: z.string(), dest: z.string() }),
-    (value: { project: string; dest: string }) =>
-      command(APPLY_CLI, [value.project, 'export', '--dest', value.dest], SHORT_TIMEOUT_MS, {
+    'Собирает из выведенных Данных наката комплект для применения без forge. Каталог комплекта — внутри корня forge. С аргументом base_kit комплект накапливает changeset базовой Версии модели. Возвращает код возврата и место комплекта.',
+    z.strictObject({ project: z.string(), dest: z.string(), base_kit: z.string().optional() }),
+    (value: { project: string; dest: string; base_kit?: string }) => {
+      const args = [value.project, 'export', '--dest', value.dest];
+      optional(args, '--base-kit', value.base_kit);
+      return command(APPLY_CLI, args, SHORT_TIMEOUT_MS, {
         insecureTls: false,
-        paths: [value.project, value.dest],
-      }),
+        paths: value.base_kit === undefined ? [value.project, value.dest] : [value.project, value.dest, value.base_kit],
+      });
+    },
   ),
   define(
     'model_apply_data_check',
@@ -185,15 +191,17 @@ export const TOOL_CATALOG: readonly CatalogDefinition[] = [
       project: z.string(),
       database: z.string().optional(),
       index_prefix: z.string().optional(),
+      base_kit: z.string().optional(),
       ...tlsArguments,
     }),
-    (value: { project: string; database?: string; index_prefix?: string; insecure_tls?: boolean }) => {
+    (value: { project: string; database?: string; index_prefix?: string; base_kit?: string; insecure_tls?: boolean }) => {
       const args = [value.project, 'check-apply-data'];
       optional(args, '--database', value.database);
       optional(args, '--index-prefix', value.index_prefix);
+      optional(args, '--base-kit', value.base_kit);
       return command(VERIFICATION_CLI, args, LIQUIBASE_TIMEOUT_MS, {
         insecureTls: value.insecure_tls === true,
-        paths: [value.project],
+        paths: value.base_kit === undefined ? [value.project] : [value.project, value.base_kit],
       });
     },
   ),
@@ -286,15 +294,16 @@ export const TOOL_CATALOG: readonly CatalogDefinition[] = [
   define(
     'verification_database_prepare',
     'Подготовить Проверочную базу данных',
-    'Пересоздаёт базу PostgreSQL и удаляет индексы OpenSearch с префиксом — пустая Проверочная база данных. Возвращает код возврата и вывод команды.',
-    z.strictObject({ database: z.string().optional(), index_prefix: z.string().optional(), ...tlsArguments }),
-    (value: { database?: string; index_prefix?: string; insecure_tls?: boolean }) => {
+    'Пересоздаёт базу PostgreSQL и удаляет индексы OpenSearch с префиксом — пустая Проверочная база данных. С аргументом base_kit приводит цель к базовой Версии модели: применяет комплект базовой Версии. Возвращает код возврата и вывод команды.',
+    z.strictObject({ database: z.string().optional(), index_prefix: z.string().optional(), base_kit: z.string().optional(), ...tlsArguments }),
+    (value: { database?: string; index_prefix?: string; base_kit?: string; insecure_tls?: boolean }) => {
       const args = ['prepare'];
       optional(args, '--database', value.database);
       optional(args, '--index-prefix', value.index_prefix);
+      optional(args, '--base-kit', value.base_kit);
       return command(APPLY_CLI, args, SHORT_TIMEOUT_MS, {
         insecureTls: value.insecure_tls === true,
-        paths: [],
+        paths: value.base_kit === undefined ? [] : [value.base_kit],
       });
     },
   ),
@@ -350,13 +359,16 @@ export const TOOL_CATALOG: readonly CatalogDefinition[] = [
   define(
     'read_apply_data_kit',
     'Прочитать комплект Данных наката',
-    'Собирает комплект для применения без forge и возвращает результат команды экспорта документом: при коде 0 stdout несёт JSON с файлами комплекта — корневой changelog, файлы changeset, Index JSON, пакеты драйвера, манифест, инструкция и сценарий наката — их размером и контрольной суммой SHA-256; двоичные файлы — в contentBase64. Данные наката неполны — код 1, пакеты драйвера не подготовлены — код 2.',
-    z.strictObject({ project: z.string() }),
-    (value: { project: string }) =>
-      command(APPLY_CLI, [value.project, 'export', '--stdout'], SHORT_TIMEOUT_MS, {
+    'Собирает комплект для применения без forge и возвращает результат команды экспорта документом: при коде 0 stdout несёт JSON с файлами комплекта — корневой changelog, файлы changeset, Index JSON, пакеты драйвера, манифест, инструкция и сценарий наката — их размером и контрольной суммой SHA-256; двоичные файлы — в contentBase64. С аргументом base_kit комплект накапливает changeset базовой Версии модели. Данные наката неполны — код 1, пакеты драйвера не подготовлены — код 2.',
+    z.strictObject({ project: z.string(), base_kit: z.string().optional() }),
+    (value: { project: string; base_kit?: string }) => {
+      const args = [value.project, 'export', '--stdout'];
+      optional(args, '--base-kit', value.base_kit);
+      return command(APPLY_CLI, args, SHORT_TIMEOUT_MS, {
         insecureTls: false,
-        paths: [value.project],
-      }),
+        paths: value.base_kit === undefined ? [value.project] : [value.project, value.base_kit],
+      });
+    },
   ),
 ];
 

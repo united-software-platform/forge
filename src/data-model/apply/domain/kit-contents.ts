@@ -21,3 +21,12 @@ export function missingApplyDataPart(paths: readonly string[]): string | undefin
   }
   return undefined;
 }
+
+/** Имя отсутствующей части базового комплекта — undefined, когда комплект
+ *  полный: корневой changelog обязан быть, по нему применяются changeset. */
+export function missingBaseKitPart(paths: readonly string[]): string | undefined {
+  if (!paths.includes(ROOT_CHANGELOG_PATH)) {
+    return ROOT_CHANGELOG_PATH;
+  }
+  return undefined;
+}

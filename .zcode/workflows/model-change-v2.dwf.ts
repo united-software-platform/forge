@@ -306,6 +306,9 @@ interface OpenedChange {
   kind: "new" | "changed";
   /** Номер базовой Версии модели; у нового Изменения модели её нет. */
   baseVersion?: number;
+  /** Путь комплекта базовой Версии модели в рабочем каталоге — у изменённого
+   *  Изменения модели: вывод, подготовка и Сверка 2 получают его аргументом base_kit. */
+  baseKitDir?: string;
 }
 
 /** Открытие из ответа Инструмента; ответ не той формы — undefined. */
@@ -317,6 +320,7 @@ function parseOpened(stdout: string): OpenedChange | undefined {
       changeId?: unknown;
       kind?: unknown;
       baseVersion?: unknown;
+      baseKitDir?: unknown;
     };
     if (
       payload.status !== "opened" ||
@@ -332,6 +336,7 @@ function parseOpened(stdout: string): OpenedChange | undefined {
       changeId: payload.changeId,
       kind: payload.kind,
       ...(typeof payload.baseVersion === "number" ? { baseVersion: payload.baseVersion } : {}),
+      ...(typeof payload.baseKitDir === "string" ? { baseKitDir: payload.baseKitDir } : {}),
     };
   } catch {
     return undefined;
@@ -722,10 +727,12 @@ let verifyPgLine: string = "Сверка 3 по цели postgresql в этом 
 let verifyOsLine: string = "Сверка 3 по цели opensearch в этом запуске не выполнялась.";
 // Проверочную базу данных тронули в этом запуске — очистка в конце обязательна.
 let verificationTouched: boolean = false;
-// Открытие Изменения модели: вид, базовая Версия модели, идентификатор.
+// Открытие Изменения модели: вид, базовая Версия модели, идентификатор,
+// путь комплекта базовой Версии модели — у изменённого Изменения модели.
 let changeId: string = "";
 let changeKind: "new" | "changed" = "new";
 let baseVersion: number | undefined = undefined;
+let baseKitDir: string | undefined = undefined;
 // Рабочий каталог запуска открыт — в конце запуска убирается.
 let workDirOpened: boolean = false;
 // Убран ли рабочий каталог запуска: true — убран, false — не убран, undefined — не открывался.
@@ -775,6 +782,7 @@ try {
   changeId = opened.changeId;
   changeKind = opened.kind;
   baseVersion = opened.baseVersion;
+  baseKitDir = opened.baseKitDir;
   workDirOpened = true;
   verifiedLatest("Открытие Изменения модели", "инструмент model_versioning_open", openRun.exitCode);
   note(
@@ -929,7 +937,12 @@ try {
     reworkByAgent = false;
 
     phase("Шаг 1. Вывести данные наката");
-    const output = await call("model_apply_data_output", { project });
+    // Изменённое Изменение модели: вывод получает путь комплекта базовой
+    // Версии модели — выводятся только дополнения к уже сгенерированному.
+    const output = await call("model_apply_data_output", {
+      project,
+      ...(baseKitDir === undefined ? {} : { base_kit: baseKitDir }),
+    });
     note(attempt, "Вывод данных наката", output.exitCode === 0 ? "данные наката выведены" : `код ${output.exitCode}`);
     verifiedLatest("Вывод данных наката", "инструмент model_apply_data_output", output.exitCode);
     if (output.exitCode !== 0) {
@@ -989,10 +1002,13 @@ try {
 
     phase("Шаг 2. Подготовить Проверочную базу данных");
     verificationTouched = true;
+    // Изменённое Изменение модели: подготовка приводит цель к базовой
+    // Версии модели — дополнения репетируются на её состоянии.
     const prepared = await call("verification_database_prepare", {
       database,
       index_prefix: indexPrefix,
-      insecure_tls: insecureTls,
+      ...(baseKitDir === undefined ? {} : { base_kit: baseKitDir }),
+      ...(insecureTls === undefined ? {} : { insecure_tls: insecureTls }),
     });
     note(attempt, "Подготовка Проверочной базы данных", prepared.exitCode === 0 ? "пустая база готова" : `код ${prepared.exitCode}`);
     verifiedLatest("Подготовка Проверочной базы данных", "инструмент verification_database_prepare", prepared.exitCode);
@@ -1002,9 +1018,17 @@ try {
     }
 
     phase("Шаг 2. Сверка 2 — проверить применимость данных наката");
+    // Изменённое Изменение модели: Сверка 2 получает базовый комплект —
+    // применимость дополнений проверяется на цели базовой Версии модели.
     const check2 = await call(
       "model_apply_data_check",
-      { project, database, index_prefix: indexPrefix, insecure_tls: insecureTls },
+      {
+        project,
+        database,
+        index_prefix: indexPrefix,
+        ...(baseKitDir === undefined ? {} : { base_kit: baseKitDir }),
+        insecure_tls: insecureTls,
+      },
       { timeoutMs: LIQUIBASE_TIMEOUT_MS },
     );
     const check2Passed = check2.exitCode === 0;
@@ -1016,13 +1040,18 @@ try {
     }
 
     phase("Стоп-знак 2. Показать результат Сверки 2 и данные наката");
+    const deltaLine =
+      baseKitDir === undefined
+        ? ""
+        : `Изменённое Изменение модели: базовая Версия модели ${baseVersion}. Выведены только дополнения к уже сгенерированному; ` +
+          `подготовка привела Проверочную базу данных к базовой Версии модели — применимость проверена на её состоянии.\n`;
     const second = await stopTwo.ask<StopDecision>(
       `Стоп-знак 2 — попытка ${attempt}. Данные наката выведены; Сверка 2 ${check2Passed ? "пройдена" : "НЕ пройдена"}.\n` +
-        `${reworkLine}` +
+        `${deltaLine}${reworkLine}` +
         `Покажи вызвавшему результат Сверки 2 — что будет применено:\n${tail(check2.stdout, 8000)}\n` +
         `${check2Passed ? "" : `Причины отказа:\n${tail(check2.stderr, 4000)}\n`}` +
-        `И сами данные наката — корневой changelog, файлы changeset и Index JSON — их вернул инструмент read_apply_data:\n${tail(applyDigest, 12000)}\nИзложи их. ` +
-        `Для OpenSearch проверка статическая: Index JSON разбирается и цель пуста, штатного dry-run у цели нет.\n` +
+        `И сами данные наката — корневой changelog, файлы changeset и Index JSON${baseKitDir === undefined ? "" : ", у существующих индексов — дополнения mapping"} — их вернул инструмент read_apply_data:\n${tail(applyDigest, 12000)}\nИзложи их. ` +
+        `Для OpenSearch проверка статическая: Index JSON разбирается, штатного dry-run у цели нет.\n` +
         `Намерение: ${intent}\n${decisionRule(false)}`,
     );
     note(attempt, "Стоп-знак 2", choiceLabel(second));

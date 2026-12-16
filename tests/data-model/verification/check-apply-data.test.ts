@@ -29,7 +29,7 @@ class MemoryReporter implements CheckApplyDataReporter {
   }
 }
 
-type ProbeCall = 'requireDatabase' | 'previewMigrations' | 'listIndices' | 'readIndexFiles';
+type ProbeCall = 'requireDatabase' | 'previewMigrations' | 'listIndices' | 'readIndexFiles' | 'readMappingFiles';
 
 class FakeProbe implements ApplyDataProbe {
   readonly calls: ProbeCall[] = [];
@@ -38,6 +38,7 @@ class FakeProbe implements ApplyDataProbe {
   preview: MigrationPreview = { code: 0, output: '-- SQL' };
   indices: readonly string[] = [];
   files: readonly ApplyIndexFile[] = [];
+  mappings: readonly ApplyIndexFile[] = [];
 
   async requireDatabase(): Promise<void> {
     this.calls.push('requireDatabase');
@@ -62,6 +63,11 @@ class FakeProbe implements ApplyDataProbe {
       throw this.failReadWith;
     }
     return this.files;
+  }
+
+  async readMappingFiles(): Promise<readonly ApplyIndexFile[]> {
+    this.calls.push('readMappingFiles');
+    return this.mappings;
   }
 }
 
@@ -90,7 +96,7 @@ test('применимы к обеим целям: applicable, строки сц
     'Сверка 2: данные наката применимы к обеим целям.\n',
   ]);
   assert.deepEqual(reporter.errText, []);
-  assert.deepEqual(probe.calls, ['readIndexFiles', 'requireDatabase', 'previewMigrations', 'listIndices']);
+  assert.deepEqual(probe.calls, ['readIndexFiles', 'readMappingFiles', 'requireDatabase', 'previewMigrations', 'listIndices']);
 });
 
 test('отказ пробы Liquibase с маркером — неприменимы, причина в stderr', async () => {
@@ -162,4 +168,51 @@ test('база не подготовлена — ошибка окружения
     'База forge_verification недоступна: выполните подготовку Проверочной базы данных (prepare). Причина: …',
   );
   await assert.rejects(run(probe), /выполните подготовку/);
+});
+
+// Задача 4.3: Сверка 2 с базовым комплектом — цель на базовой Версии модели.
+
+function runWithBaseKit(probe: FakeProbe, baseKitIndices: readonly string[], reporter = new MemoryReporter()): Promise<CheckApplyDataOutput> {
+  return new CheckApplyDataUseCase({ probe, reporter }).execute({
+    indexPrefix: 'forge_verification_',
+    baseKitIndices,
+  });
+}
+
+test('цель на базовой Версии модели: индексы базового комплекта на месте, применимо', async () => {
+  const probe = new FakeProbe();
+  probe.files = [mappingFile('customer'), mappingFile('shipment')];
+  probe.mappings = [{ name: 'customer', body: '{"properties":{"vip":{"type":"boolean"}}}' }];
+  probe.indices = ['forge_verification_customer'];
+  const reporter = new MemoryReporter();
+  const output = await runWithBaseKit(probe, ['customer'], reporter);
+  assert.deepEqual(output, { status: 'applicable' });
+  const text = reporter.outText.join('');
+  assert.match(text, /Индекс forge_verification_customer существует — будет дополнен mapping/);
+  assert.match(text, /Будет создан индекс forge_verification_shipment/);
+  assert.match(text, /Дополнение mapping forge_verification_customer/);
+  assert.match(text, /цель на базовой Версии модели/);
+});
+
+test('индекс вне базового комплекта — цель opensearch неприменима с именем', async () => {
+  const probe = new FakeProbe();
+  probe.files = [mappingFile('customer')];
+  probe.indices = ['forge_verification_customer', 'forge_verification_alien'];
+  const reporter = new MemoryReporter();
+  const output = await runWithBaseKit(probe, ['customer'], reporter);
+  assert.deepEqual(output, { status: 'not-applicable' });
+  assert.match(
+    reporter.errText.join(''),
+    /forge_verification_alien: индекс вне базового комплекта/,
+  );
+});
+
+test('дополнение mapping не разбирается — цель opensearch неприменима', async () => {
+  const probe = new FakeProbe();
+  probe.files = [mappingFile('customer')];
+  probe.mappings = [{ name: 'customer', body: '{не json' }];
+  const reporter = new MemoryReporter();
+  const output = await runWithBaseKit(probe, ['customer'], reporter);
+  assert.deepEqual(output, { status: 'not-applicable' });
+  assert.match(reporter.errText.join(''), /forge_verification_customer: дополнение mapping не разбирается/);
 });

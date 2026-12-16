@@ -2,6 +2,9 @@
 // идемпотентная повторная публикация, отказы кодом 1 (нет модуля модели,
 // неполные Данные наката, модель уже в S3), комплект публикации равен
 // экспорту комплекта.
+// Задача 3.1 изменения apply-data-history: комплект раскладывается по местам —
+// changeset kit/changelogs/objects/** в историю наката, прочее — в файлы
+// Версии модели; накопительная сборка передаёт expectsBaseKit: true.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -28,6 +31,7 @@ import type {
 
 const KIT_FILES: readonly KitFile[] = [
   { path: 'changelogs/root-changelog.xml', bytes: new TextEncoder().encode('<r/>') },
+  { path: 'changelogs/objects/types/Version20261216000000_create_type_role.sql', bytes: new TextEncoder().encode('-- тип') },
   { path: 'opensearch/order.json', bytes: new TextEncoder().encode('{}') },
   { path: 'manifest.json', bytes: new TextEncoder().encode('{}') },
 ];
@@ -169,6 +173,11 @@ test('публикация: Версия модели 1, комплект — в
       'kit/manifest.json',
     ],
   );
+  assert.deepEqual(
+    storage.versions[0].history.map((file) => file.path),
+    ['kit/changelogs/objects/types/Version20261216000000_create_type_role.sql'],
+    'changeset комплекта — в истории наката, в файлах Версии модели их нет',
+  );
 });
 
 test('публикация: номер — следующий за последним опубликованным', async () => {
@@ -270,4 +279,58 @@ test('ссылка не несёт адреса и ключей доступа',
   assert.equal(text.includes('http'), false);
   assert.equal(text.includes('accessKey'), false);
   assert.equal(text.includes('secretKey'), false);
+});
+
+// Задача 5.2: публикация изменённого Изменения модели — накопительный
+// комплект, равенство экспорту, требование последней базовой Версии модели.
+
+test('публикация изменённого Изменения модели: сборка с базовым комплектом', async () => {
+  const { publish, storage, filesSource, workingCopies, kitExport, reader } = setup();
+  const { workDir } = await workingCopies.create({ model: 'kwork', changeId: 'c-1', baseVersion: 2 });
+  reader.latest = { version: 2, manifestSha256: 'v2' };
+  filesSource.moduleFiles = moduleModel();
+
+  const assemblyCalls: { readonly origin: string; readonly expectsBaseKit?: boolean }[] = [];
+  kitExport.assemble = async (input?: { readonly origin?: string; readonly expectsBaseKit?: boolean }) => {
+    assemblyCalls.push({ origin: input?.origin ?? '', ...(input?.expectsBaseKit === undefined ? {} : { expectsBaseKit: input.expectsBaseKit }) });
+    return { status: 'written', manifest: { origin: '', files: [], applyCommands: [], consumerParameters: [] } };
+  };
+
+  const output = await publish.execute({ workDir });
+  assert.equal(output.status, 'published');
+  if (output.status !== 'published') return;
+  assert.equal(output.version, 3, 'номер — следующий за базовой');
+  assert.deepEqual(
+    assemblyCalls.map((call) => call.expectsBaseKit === true),
+    [true],
+    'сборка комплекта получила базовый комплект',
+  );
+  assert.equal(storage.versions.length, 1);
+});
+
+test('публикация: нет комплекта базовой Версии модели — отказ кодом 1', async () => {
+  const { publish, filesSource, workingCopies, kitExport, reader } = setup();
+  const { workDir } = await workingCopies.create({ model: 'kwork', changeId: 'c-1', baseVersion: 2 });
+  reader.latest = { version: 2, manifestSha256: 'v2' };
+  filesSource.moduleFiles = moduleModel();
+  kitExport.output = { status: 'incomplete', missing: 'базового комплекта — changelogs/root-changelog.xml' };
+
+  const output = await publish.execute({ workDir });
+  assert.deepEqual(output, {
+    status: 'refused',
+    reason: 'Данные наката неполны: нет базового комплекта — changelogs/root-changelog.xml',
+  });
+});
+
+test('публикация: базовая Версия модели не последняя — отказ без записи в S3', async () => {
+  const { publish, storage, filesSource, workingCopies, reader } = setup();
+  const { workDir } = await workingCopies.create({ model: 'kwork', changeId: 'c-1', baseVersion: 2 });
+  reader.latest = { version: 3, manifestSha256: 'v3' };
+  filesSource.moduleFiles = moduleModel();
+
+  const output = await publish.execute({ workDir });
+  assert.equal(output.status, 'refused');
+  if (output.status !== 'refused') return;
+  assert.match(output.reason, /базовая Версия модели 2 не последняя — опубликована Версия модели 3/);
+  assert.equal(storage.versions.length, 0, 'в S3 записи нет');
 });

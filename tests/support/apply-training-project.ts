@@ -47,9 +47,9 @@ async function readDirTree(root: string, prefix: string, files: Map<string, stri
 }
 
 /** Запускает Инструмент вывода заданного проекта и возвращает файлы результата: changelogs/ рекурсивно, opensearch/<имя>.json. */
-export async function runOutputTool(projectDir: string): Promise<Map<string, string>> {
+export async function runOutputTool(projectDir: string, extraArgs: readonly string[] = []): Promise<Map<string, string>> {
   const code = await new Promise<number>((resolveCode) => {
-    const child = spawn(process.execPath, ['src/data-model/apply/cli.ts', projectDir], {
+    const child = spawn(process.execPath, ['src/data-model/apply/cli.ts', projectDir, ...extraArgs], {
       cwd: forgeRoot,
       stdio: 'inherit',
     });
@@ -62,10 +62,25 @@ export async function runOutputTool(projectDir: string): Promise<Map<string, str
   const applyDataDir = join(projectDir, 'apply-data');
   const files = new Map<string, string>();
   await readDirTree(join(applyDataDir, 'changelogs'), 'changelogs/', files);
-  await readDirTree(join(applyDataDir, 'opensearch'), 'opensearch/', files);
+  const opensearchDir = join(applyDataDir, 'opensearch');
+  if (await readdir(opensearchDir).then(() => true, () => false)) {
+    await readDirTree(opensearchDir, 'opensearch/', files);
+  }
+  const mappingDir = join(applyDataDir, 'opensearch-mapping');
+  if (await readdir(mappingDir).then(() => true, () => false)) {
+    await readDirTree(mappingDir, 'opensearch-mapping/', files);
+  }
   if (!files.has('changelogs/root-changelog.xml')) {
     fail('В результате нет changelogs/root-changelog.xml');
   }
+  return files;
+}
+
+/** Читает apply-data/ каталога комплекта: changelogs/, opensearch/ и
+ *  opensearch-mapping/ — базовый комплект для вывода дополнений. */
+export async function readKitTree(kitDir: string): Promise<Map<string, string>> {
+  const files = new Map<string, string>();
+  await readDirTree(kitDir, '', files);
   return files;
 }
 
@@ -192,6 +207,155 @@ function osHeaders(): Record<string, string> {
   const authorization =
     'Basic ' + Buffer.from(`admin:${process.env.OPENSEARCH_ADMIN_PASSWORD}`).toString('base64');
   return { 'content-type': 'application/json', authorization };
+}
+
+/** Запускает Liquibase update по произвольному корневому changelog — путь
+ *  абсолютный; возвращает код завершения. */
+export function runLiquibaseUpdate(
+  changelogAbsPath: string,
+  databaseName: string,
+  command: 'update' | 'rollback-count' = 'update',
+  count?: number,
+): Promise<number> {
+  const args = [command, `--changelog-file=${relative(forgeRoot, changelogAbsPath)}`];
+  if (command === 'rollback-count' && count !== undefined) {
+    args.push(`--count=${count}`);
+  }
+  return runLiquibase(
+    args,
+    { host: '127.0.0.1', port: pgPort(), user: 'postgres', password: process.env.POSTGRES_PASSWORD },
+    databaseName,
+  );
+}
+
+/** Пересоздаёт пустую базу PostgreSQL с именем проверки. */
+export async function recreateDatabase(databaseName: string): Promise<void> {
+  const config: PgConfig = { host: '127.0.0.1', port: pgPort(), user: 'postgres', password: process.env.POSTGRES_PASSWORD };
+  const setup = await connectMaintenance(config);
+  try {
+    await setup.query(`DROP DATABASE IF EXISTS ${databaseName} WITH (FORCE)`);
+    await setup.query(`CREATE DATABASE ${databaseName}`);
+  } finally {
+    await setup.end();
+  }
+}
+
+/** Удаляет базу PostgreSQL с именем проверки. */
+export async function dropDatabase(databaseName: string): Promise<void> {
+  const config: PgConfig = { host: '127.0.0.1', port: pgPort(), user: 'postgres', password: process.env.POSTGRES_PASSWORD };
+  const drop = await connectMaintenance(config);
+  try {
+    await drop.query(`DROP DATABASE IF EXISTS ${databaseName} WITH (FORCE)`);
+  } finally {
+    await drop.end();
+  }
+}
+
+/** PUT отсутствующего индекса и дополнение mapping — файлы opensearch/
+ *  и opensearch-mapping/. Существующий индекс пропускается — как сценарий
+ *  комплекта: HEAD, затем PUT только отсутствующего. */
+export async function putIndices(
+  files: ReadonlyMap<string, string>,
+  indexPrefix: string,
+): Promise<string[]> {
+  const created: string[] = [];
+  for (const [path, content] of files) {
+    const headers = osHeaders();
+    const base = path.replace(/\.json$/, '').split('/').pop() ?? '';
+    const indexName = `${indexPrefix}${base}`;
+    if (path.startsWith('opensearch/')) {
+      const head = await fetch(`https://127.0.0.1:${osPort()}/${indexName}`, { method: 'HEAD', headers });
+      if (head.status === 200) {
+        continue;
+      }
+      if (head.status !== 404) {
+        fail(`Проверка индекса ${indexName} дала HTTP ${head.status}`);
+      }
+      const response = await fetch(`https://127.0.0.1:${osPort()}/${indexName}`, {
+        method: 'PUT',
+        headers,
+        body: content,
+      });
+      if (!response.ok) {
+        fail(`Схема индекса ${indexName} не применилась: HTTP ${response.status} ${await response.text()}`);
+      }
+      created.push(indexName);
+    } else if (path.startsWith('opensearch-mapping/')) {
+      const response = await fetch(`https://127.0.0.1:${osPort()}/${indexName}/_mapping`, {
+        method: 'PUT',
+        headers,
+        body: content,
+      });
+      if (!response.ok) {
+        fail(`Дополнение mapping индекса ${indexName} не применилось: HTTP ${response.status} ${await response.text()}`);
+      }
+    }
+  }
+  return created;
+}
+
+/** Удаляет индексы OpenSearch проверки. */
+export async function dropIndices(indexNames: readonly string[]): Promise<void> {
+  const headers = osHeaders();
+  for (const indexName of indexNames) {
+    await fetch(`https://127.0.0.1:${osPort()}/${indexName}`, { method: 'DELETE', headers }).catch(() => undefined);
+  }
+}
+
+/** Убирает остатки аварийных прогонов: все индексы с префиксом проверки. */
+export async function dropIndicesWithPrefix(indexPrefix: string): Promise<void> {
+  const headers = osHeaders();
+  const response = await fetch(`https://127.0.0.1:${osPort()}/_cat/indices?h=index&format=json`, { headers });
+  if (!response.ok) {
+    fail(`OpenSearch не отдал перечень индексов: HTTP ${response.status}`);
+  }
+  const body = (await response.json()) as { index?: unknown }[];
+  const names = body
+    .map((row) => row.index)
+    .filter((name): name is string => typeof name === 'string')
+    .filter((name) => name.startsWith(indexPrefix));
+  await dropIndices(names);
+}
+
+/** Запускает Инструмент Сверки 3 по цели; возвращает код завершения. */
+export function runDbVerifyTool(
+  projectDir: string,
+  target: 'postgresql' | 'opensearch',
+  options: { readonly database?: string; readonly indexPrefix?: string },
+): Promise<number> {
+  const args = ['src/data-model/verification/cli.ts', projectDir, '--target', target];
+  if (options.database !== undefined) {
+    args.push('--database', options.database);
+  }
+  if (options.indexPrefix !== undefined) {
+    args.push('--index-prefix', options.indexPrefix);
+  }
+  return new Promise((resolveCode) => {
+    const child = spawn(process.execPath, args, { cwd: forgeRoot, stdio: 'inherit' });
+    child.on('error', fail);
+    child.on('close', (c) => resolveCode(c ?? -1));
+  });
+}
+
+/** Значения типа enum в базе — по enumsortorder; для сверки порядка. */
+export async function enumValues(databaseName: string, typeName: string): Promise<string[]> {
+  const client = new pg.Client({
+    host: '127.0.0.1',
+    port: pgPort(),
+    user: 'postgres',
+    password: process.env.POSTGRES_PASSWORD,
+    database: databaseName,
+  });
+  await client.connect();
+  try {
+    const result = await client.query<{ enumlabel: string }>(
+      'SELECT e.enumlabel FROM pg_enum e JOIN pg_type t ON t.oid = e.enumtypid WHERE t.typname = $1 ORDER BY e.enumsortorder',
+      [typeName],
+    );
+    return result.rows.map((row) => row.enumlabel);
+  } finally {
+    await client.end();
+  }
 }
 
 export interface AppliedTrainingProject {

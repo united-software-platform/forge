@@ -261,3 +261,61 @@ test('построители собирают команды таблицы до
     paths: ['.tmp/model-work/c-1'],
   });
 });
+
+// Задача 6.1: необязательный аргумент base_kit — каталог комплекта базовой
+// Версии модели; в команде только когда задан, попадает в правило пути.
+
+test('base_kit: вывод дополнений передаёт каталог базового комплекта', () => {
+  assert.deepEqual(
+    parse('model_apply_data_output', { project: 'p', base_kit: '.tmp/model-work/c-1/base/kit' }),
+    {
+      kind: 'command',
+      command: {
+        script: 'src/data-model/apply/cli.ts',
+        args: ['p', '--base-kit', '.tmp/model-work/c-1/base/kit'],
+        timeoutMs: 120_000,
+      },
+      insecureTls: false,
+      paths: ['p', '.tmp/model-work/c-1/base/kit'],
+    },
+  );
+  // Не задан — команды прежние, без флага.
+  assert.deepEqual(parse('model_apply_data_output', { project: 'p' }).kind, 'command');
+});
+
+test('base_kit: экспорт накопительного комплекта и Сверка 2 с базовым комплектом', () => {
+  assert.deepEqual(
+    parse('model_apply_data_export', { project: 'p', dest: '.tmp/kit', base_kit: 'b' }),
+    {
+      kind: 'command',
+      command: {
+        script: 'src/data-model/apply/cli.ts',
+        args: ['p', 'export', '--dest', '.tmp/kit', '--base-kit', 'b'],
+        timeoutMs: 120_000,
+      },
+      insecureTls: false,
+      paths: ['p', '.tmp/kit', 'b'],
+    },
+  );
+  const check = parse('model_apply_data_check', { project: 'p', base_kit: 'b' });
+  assert.equal(check.kind, 'command');
+  if (check.kind === 'command') {
+    assert.deepEqual(check.command.args, ['p', 'check-apply-data', '--base-kit', 'b']);
+  }
+});
+
+test('base_kit: подготовка Проверочной базы данных на базовой Версии модели', () => {
+  const prepare = parse('verification_database_prepare', { base_kit: 'b' });
+  assert.equal(prepare.kind, 'command');
+  if (prepare.kind === 'command') {
+    assert.deepEqual(prepare.command.args, ['prepare', '--base-kit', 'b']);
+  }
+});
+
+test('base_kit: чтение комплекта документом с базовым комплектом', () => {
+  const read = parse('read_apply_data_kit', { project: 'p', base_kit: 'b' });
+  assert.equal(read.kind, 'command');
+  if (read.kind === 'command') {
+    assert.deepEqual(read.command.args, ['p', 'export', '--stdout', '--base-kit', 'b']);
+  }
+});
