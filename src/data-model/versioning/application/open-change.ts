@@ -18,6 +18,10 @@ export type OpenChangeOutput =
       readonly model: string;
       readonly kind: 'new' | 'changed';
       readonly baseVersion?: number;
+      /** Путь комплекта базовой Версии модели в рабочем каталоге — для
+       *  изменённого Изменения модели: вывод, подготовка и Сверка 2 получают
+       *  его аргументом base_kit. */
+      readonly baseKitDir?: string;
     }
   | { readonly status: 'refused'; readonly reason: string };
 
@@ -64,6 +68,25 @@ export class OpenChangeUseCase {
       baseFiles.map((file) => ({ path: file.path.slice('model/'.length), bytes: file.bytes })),
     );
 
+    // Комплект базовой Версии модели — в base/kit/: changeset, Index JSON
+    // и дополнения mapping; драйвер, инструкция, сценарий и манифест не
+    // нужны — вывод читает сгенерированное, сборка копирует файлы, Накат
+    // применяет changelog и индексы.
+    const baseKitFiles = await this.deps.reader.readVersionFiles(model.value, latest.version, 'kit');
+    if (baseKitFiles === null) {
+      return {
+        status: 'refused',
+        reason: `комплект базовой Версии модели ${latest.version} не читается: манифеста версии нет`,
+      };
+    }
+    const baseKitDir = `${workDir}/base/kit`;
+    await this.deps.workingCopies.writeFiles(
+      workDir,
+      baseKitFiles
+        .filter((file) => file.path.startsWith('kit/changelogs/') || file.path.startsWith('kit/opensearch/') || file.path.startsWith('kit/opensearch-mapping/'))
+        .map((file) => ({ path: `base/kit/${file.path.slice('kit/'.length)}`, bytes: file.bytes })),
+    );
+
     return {
       status: 'opened',
       workDir,
@@ -71,6 +94,7 @@ export class OpenChangeUseCase {
       model: model.value,
       kind: 'changed',
       baseVersion: latest.version,
+      baseKitDir,
     };
   }
 }

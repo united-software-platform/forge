@@ -124,11 +124,12 @@ test('источник: файлы читаются в порядке имён',
   await writeFile(join(dir, 'apply-data', 'opensearch', 'order.json'), '{"mappings":{}}');
   await writeFile(join(dir, 'apply-data', 'opensearch', 'customer.json'), '{"mappings":{}}');
   await writeFile(join(dir, 'apply-data', 'opensearch', 'notes.txt'), 'не индекс');
-  const files = await new DirectoryApplyDataSource({ forgeRoot: dir, projectDir: dir }).read();
+  const read = await new DirectoryApplyDataSource({ forgeRoot: dir, projectDir: dir }).read();
   assert.deepEqual(
-    files.map((file) => file.name),
+    read.indices.map((file) => file.name),
     ['customer', 'order'],
   );
+  assert.deepEqual(read.mappings, [], 'дополнений mapping нет');
 });
 
 test('источник: нет changelog и нет каталога opensearch — подсказка о выводе Данных наката', async () => {

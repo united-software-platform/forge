@@ -271,3 +271,57 @@ test('ссылка не несёт адреса и ключей доступа',
   assert.equal(text.includes('accessKey'), false);
   assert.equal(text.includes('secretKey'), false);
 });
+
+// Задача 5.2: публикация изменённого Изменения модели — накопительный
+// комплект, равенство экспорту, требование последней базовой Версии модели.
+
+test('публикация изменённого Изменения модели: сборка с базовым комплектом', async () => {
+  const { publish, storage, filesSource, workingCopies, kitExport, reader } = setup();
+  const { workDir } = await workingCopies.create({ model: 'kwork', changeId: 'c-1', baseVersion: 2 });
+  reader.latest = { version: 2, manifestSha256: 'v2' };
+  filesSource.moduleFiles = moduleModel();
+
+  const assemblyCalls: { readonly origin: string; readonly expectsBaseKit?: boolean }[] = [];
+  kitExport.assemble = async (input?: { readonly origin?: string; readonly expectsBaseKit?: boolean }) => {
+    assemblyCalls.push({ origin: input?.origin ?? '', ...(input?.expectsBaseKit === undefined ? {} : { expectsBaseKit: input.expectsBaseKit }) });
+    return { status: 'written', manifest: { origin: '', files: [], applyCommands: [], consumerParameters: [] } };
+  };
+
+  const output = await publish.execute({ workDir });
+  assert.equal(output.status, 'published');
+  if (output.status !== 'published') return;
+  assert.equal(output.version, 3, 'номер — следующий за базовой');
+  assert.deepEqual(
+    assemblyCalls.map((call) => call.expectsBaseKit === true),
+    [true],
+    'сборка комплекта получила базовый комплект',
+  );
+  assert.equal(storage.versions.length, 1);
+});
+
+test('публикация: нет комплекта базовой Версии модели — отказ кодом 1', async () => {
+  const { publish, filesSource, workingCopies, kitExport, reader } = setup();
+  const { workDir } = await workingCopies.create({ model: 'kwork', changeId: 'c-1', baseVersion: 2 });
+  reader.latest = { version: 2, manifestSha256: 'v2' };
+  filesSource.moduleFiles = moduleModel();
+  kitExport.output = { status: 'incomplete', missing: 'базового комплекта — changelogs/root-changelog.xml' };
+
+  const output = await publish.execute({ workDir });
+  assert.deepEqual(output, {
+    status: 'refused',
+    reason: 'Данные наката неполны: нет базового комплекта — changelogs/root-changelog.xml',
+  });
+});
+
+test('публикация: базовая Версия модели не последняя — отказ без записи в S3', async () => {
+  const { publish, storage, filesSource, workingCopies, reader } = setup();
+  const { workDir } = await workingCopies.create({ model: 'kwork', changeId: 'c-1', baseVersion: 2 });
+  reader.latest = { version: 3, manifestSha256: 'v3' };
+  filesSource.moduleFiles = moduleModel();
+
+  const output = await publish.execute({ workDir });
+  assert.equal(output.status, 'refused');
+  if (output.status !== 'refused') return;
+  assert.match(output.reason, /базовая Версия модели 2 не последняя — опубликована Версия модели 3/);
+  assert.equal(storage.versions.length, 0, 'в S3 записи нет');
+});

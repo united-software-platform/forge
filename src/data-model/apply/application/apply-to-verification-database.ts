@@ -1,9 +1,11 @@
 // Сценарий использования «Накат в Проверочную базу данных» — одно действие
 // execute [CLAR-008]: Данные наката и целевая база проверяются до применения;
 // реляционная цель применяется первой — Liquibase update по корневому
-// changelog, затем индекс по каждому Index JSON. Отказ Liquibase делится
-// правилом Домена: неприменимость — not-applied, среда — ошибка окружения;
-// отказ OpenSearch — not-applied с сообщением, что реляционная цель применена.
+// changelog, затем индекс по каждому Index JSON — только когда индекса нет, —
+// и дополнение mapping по каждому файлу opensearch-mapping/. Отказ Liquibase
+// делится правилом Домена: неприменимость — not-applied, среда — ошибка
+// окружения; отказ OpenSearch — not-applied с сообщением, что реляционная
+// цель применена.
 
 import { EnvironmentError } from '../../shared/index.ts';
 import { migrationFailureKind, tailOutput } from '../domain/migration-failure.ts';
@@ -33,7 +35,7 @@ export class ApplyToVerificationDatabaseUseCase {
   }
 
   async execute(input: VerificationRunInput): Promise<VerificationRunOutput> {
-    const files = await this.deps.dataSource.read();
+    const { indices: indexFiles, mappings } = await this.deps.dataSource.read();
     await this.deps.database.requireTarget();
 
     const update = await this.deps.migrations.run('update');
@@ -48,10 +50,19 @@ export class ApplyToVerificationDatabaseUseCase {
     }
     this.deps.output.out(`Цель postgresql: данные наката применены в базу ${input.database.value}.\n`);
 
-    for (const file of files) {
+    // Индекс создаётся только отсутствующий — существующий дополняется mapping.
+    const existing = new Set(await this.deps.indices.list());
+    let created = 0;
+    for (const file of indexFiles) {
       const indexName = `${input.indexPrefix.value}${file.name}`;
+      if (existing.has(indexName)) {
+        this.deps.output.out(`Цель opensearch: индекс ${indexName} уже существует — пропущен.\n`);
+        continue;
+      }
       try {
         await this.deps.indices.create(indexName, file.body);
+        existing.add(indexName);
+        created += 1;
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         this.deps.output.err(
@@ -60,9 +71,24 @@ export class ApplyToVerificationDatabaseUseCase {
         return { status: 'not-applied' };
       }
     }
+
+    for (const mapping of mappings) {
+      const indexName = `${input.indexPrefix.value}${mapping.name}`;
+      try {
+        await this.deps.indices.applyMapping(indexName, mapping.body);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        this.deps.output.err(
+          `Цель postgresql применена; цель opensearch: дополнение mapping индекса ${indexName} не применилось — ${reason}\n`,
+        );
+        return { status: 'not-applied' };
+      }
+    }
+
     this.deps.output.out(
       `Данные наката применены ко всем целям: PostgreSQL — база ${input.database.value}; ` +
-        `OpenSearch — индексов создано: ${files.length}.\n`,
+        `OpenSearch — индексов создано: ${created}, пропущено: ${indexFiles.length - created}, ` +
+        `mapping дополнено: ${mappings.length}.\n`,
     );
     return { status: 'done' };
   }

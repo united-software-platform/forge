@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, readdir } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -17,9 +17,9 @@ interface RunResult {
   stderr: string;
 }
 
-function runCli(projectDir: string, env: NodeJS.ProcessEnv = process.env): Promise<RunResult> {
+function runCli(projectDir: string, env: NodeJS.ProcessEnv = process.env, extraArgs: readonly string[] = []): Promise<RunResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [cli, projectDir], { env });
+    const child = spawn(process.execPath, [cli, projectDir, ...extraArgs], { env });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (c: Buffer) => (stdout += c));
@@ -94,4 +94,43 @@ test('пустой модуль: код 0 и сообщение', async () => {
   assert.match(result.stdout, /выводить нечего/i);
   const entries = await readdir(empty).catch((): string[] => []);
   assert.equal(entries.includes('apply-data'), false, 'файлов не записано');
+});
+
+test('--base-kit без значения: код 2', async () => {
+  const project = join(import.meta.dirname, '../../support/project');
+  const result = await runCli(project, process.env, ['--base-kit']);
+  assert.equal(result.code, 2);
+});
+
+test('дублирующий --base-kit: код 2', async () => {
+  const project = join(import.meta.dirname, '../../support/project');
+  const result = await runCli(project, process.env, ['--base-kit', 'a', '--base-kit', 'b']);
+  assert.equal(result.code, 2);
+});
+
+test('changeset базового комплекта не разбирается: код 1 с именем файла', async () => {
+  const project = join(import.meta.dirname, '../../support/project');
+  const baseKit = await mkdtemp(join(tmpdir(), 'forge-basekit-'));
+  await mkdir(join(baseKit, 'changelogs/objects/tables'), { recursive: true });
+  await writeFile(
+    join(baseKit, 'changelogs/objects/tables/Version20261208000000_handwritten.sql'),
+    '-- liquibase formatted sql\n\n-- changeset forge:handwritten logicalFilePath:changelogs/objects/tables/Version20261208000000_handwritten.sql\nCREATE TABLE hand_made ();\n-- rollback\n',
+    'utf8',
+  );
+  const result = await runCli(project, process.env, ['--base-kit', baseKit]);
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /Version20261208000000_handwritten\.sql:1: .*не разобран/);
+});
+
+test('черновик не отличается от базового комплекта: код 1, дополнений нет', async () => {
+  const project = join(import.meta.dirname, '../../support/project');
+  // Базовый комплект — вывод самого проекта прошлым запуском.
+  const first = await runCli(project);
+  assert.equal(first.code, 0, first.stderr);
+  const baseKit = await mkdtemp(join(tmpdir(), 'forge-basekit-'));
+  await cp(join(project, 'apply-data/changelogs'), join(baseKit, 'changelogs'), { recursive: true });
+
+  const result = await runCli(project, process.env, ['--base-kit', baseKit]);
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /Дополнений нет/);
 });

@@ -50,6 +50,7 @@ interface OpenOutput {
   readonly model: string;
   readonly kind: string;
   readonly baseVersion?: number;
+  readonly baseKitDir?: string;
 }
 
 interface PublishOutput {
@@ -152,7 +153,7 @@ async function main(): Promise<void> {
     }
 
     // 5. Повторное открытие — изменённое, с базовой Версией модели 1,
-    //    модуль равен опубликованному; рабочие каталоги убраны.
+    //    модуль равен опубликованному, комплект базовой Версии — в base/kit/.
     const reopened = await versioning(['open', '--model', MODEL]);
     const reopenOutput = JSON.parse(reopened.stdout) as OpenOutput;
     if (reopenOutput.kind !== 'changed' || reopenOutput.baseVersion !== 1) {
@@ -163,21 +164,147 @@ async function main(): Promise<void> {
     if (storedBufYaml === null || !reopenedBufYaml.equals(storedBufYaml)) {
       fail('модуль базовой версии не скачан в новый рабочий каталог');
     }
+    if (reopenOutput.baseKitDir === undefined) {
+      fail(`открытие изменённого не назвало путь комплекта базовой Версии модели: ${reopened.stdout}`);
+    }
+    const baseKitChangelog = await readFile(join(forgeRoot, reopenOutput.baseKitDir, 'changelogs', 'root-changelog.xml'));
+    const storedKitChangelog = await s3.getObject(`models/${MODEL}/versions/1/kit/changelogs/root-changelog.xml`);
+    if (storedKitChangelog === null || !baseKitChangelog.equals(storedKitChangelog)) {
+      fail('комплект базовой Версии модели не скачан в base/kit/');
+    }
+    const baseKitDriver = await readdir(join(forgeRoot, reopenOutput.baseKitDir, 'liquibase_libs')).then(() => true, () => false);
+    if (baseKitDriver) {
+      fail('в base/kit/ скачан драйвер — комплект базовой Версии модели должен быть без драйвера');
+    }
 
+    // 6. Изменённый черновик: дополнение модели, вывод дополнений с базовым
+    //    комплектом, публикация Версии модели 2; комплект Версии 2 содержит
+    //    changeset Версии 1 на прежних путях и дополнения рядом, равен
+    //    экспорту с --base-kit.
+    const formation2 = [
+      ['add-enum-value', 'OrderStatus', 'REFUNDED'],
+      ['add-attribute', 'Customer', 'vip:bool', '--optional'],
+      ['add-entity', 'Shipment'],
+      ['add-attribute', 'Shipment', 'order:Order'],
+      ['add-attribute', 'Shipment', 'address:string'],
+      ['check'],
+    ];
+    for (const command of formation2) {
+      const runResult = await run('src/data-model/data-modeling/cli.ts', [join(forgeRoot, reopenOutput.workDir), ...command]);
+      if (runResult.code !== 0) {
+        fail(`формирование «${command.join(' ')}» дало код ${runResult.code}: ${runResult.stderr}`);
+      }
+    }
+    const baseKitArg = join(forgeRoot, reopenOutput.baseKitDir);
+    const deltaOutput = await run('src/data-model/apply/cli.ts', [join(forgeRoot, reopenOutput.workDir), '--base-kit', baseKitArg]);
+    if (deltaOutput.code !== 0) {
+      fail(`вывод дополнений дал код ${deltaOutput.code}: ${deltaOutput.stderr}`);
+    }
+    if (!deltaOutput.stdout.includes('update_type_order_status_add_value_order_status_refunded.sql')) {
+      fail(`в дополнениях нет changeset значения перечисления: ${deltaOutput.stdout}`);
+    }
+    if (!deltaOutput.stdout.includes('opensearch-mapping/customer.json')) {
+      fail(`в дополнениях нет дополнения mapping: ${deltaOutput.stdout}`);
+    }
+
+    await versioning(['save', '--work', reopenOutput.workDir]);
+    const published2 = await versioning(['publish', '--work', reopenOutput.workDir]);
+    const publish2Output = JSON.parse(published2.stdout) as PublishOutput;
+    if (publish2Output.version !== 2) {
+      fail(`второй ожидалась Версия модели 2, получена ${publish2Output.version}`);
+    }
+
+    // 7. Комплект Версии 2 накопительный: changeset Версии 1 на прежних
+    //    путях с теми же байтами, дополнения рядом; равен экспорту
+    //    с --base-kit.
+    const manifest2Bytes = await s3.getObject(`models/${MODEL}/versions/2/manifest.json`);
+    if (manifest2Bytes === null) {
+      fail('манифест версии 2 не найден');
+    }
+    const manifest2 = JSON.parse(new TextDecoder().decode(manifest2Bytes)) as {
+      readonly files: readonly { readonly path: string; readonly sha256: string }[];
+    };
+    for (const entry of manifest.files) {
+      if (!entry.path.startsWith('kit/changelogs/')) continue;
+      const inV2 = manifest2.files.find((item) => item.path === entry.path);
+      if (inV2 === undefined || inV2.sha256 !== entry.sha256) {
+        fail(`changeset Версии 1 не перешёл в комплект Версии 2 на прежнем пути: ${entry.path}`);
+      }
+    }
+    if (!manifest2.files.some((entry) => entry.path.startsWith('kit/changelogs/objects/types/') && entry.path.includes('add_value_order_status_refunded'))) {
+      fail('в комплекте Версии 2 нет changeset дополнения значения перечисления');
+    }
+    if (!manifest2.files.some((entry) => entry.path.startsWith('kit/opensearch-mapping/'))) {
+      fail('в комплекте Версии 2 нет дополнений mapping');
+    }
+    for (const entry of manifest2.files) {
+      const bytes = await s3.getObject(`models/${MODEL}/versions/2/${entry.path}`);
+      if (bytes === null || createHash('sha256').update(bytes).digest('hex') !== entry.sha256) {
+        fail(`файл версии 2 не сходится с манифестом: ${entry.path}`);
+      }
+    }
+    const exportRun = await run('src/data-model/apply/cli.ts', [
+      join(forgeRoot, reopenOutput.workDir),
+      'export',
+      '--stdout',
+      '--base-kit',
+      baseKitArg,
+    ]);
+    if (exportRun.code !== 0) {
+      fail(`экспорт с базовым комплектом дал код ${exportRun.code}: ${exportRun.stderr}`);
+    }
+    const exportDocument = JSON.parse(exportRun.stdout) as {
+      readonly files: readonly { readonly path: string; readonly sha256: string }[];
+    };
+    for (const exported of exportDocument.files) {
+      const inV2 = manifest2.files.find((item) => item.path === `kit/${exported.path}`);
+      if (inV2 === undefined) {
+        fail(`файл экспорта не попал в комплект Версии 2: ${exported.path}`);
+      }
+    }
+
+    // 8. Публикация против устаревшей базовой версии отказывает: третье
+    //    открытие имеет базовую версию 2; подменяем запись на версию 1 —
+    //    после публикации Версии модели 2 это устаревшая база, публикация
+    //    отказывает кодом 1 без записи в S3.
+    const third = await versioning(['open', '--model', MODEL]);
+    const thirdOutput = JSON.parse(third.stdout) as OpenOutput;
+    if (thirdOutput.kind !== 'changed' || thirdOutput.baseVersion !== 2) {
+      fail(`третье открытие ждало базовую версию 2: ${third.stdout}`);
+    }
+    const thirdRecord = join(forgeRoot, thirdOutput.workDir, '.forge-work.json');
+    const record = JSON.parse(await readFile(thirdRecord, 'utf8')) as Record<string, unknown>;
+    record.baseVersion = 1;
+    await (await import('node:fs/promises')).writeFile(thirdRecord, `${JSON.stringify(record)}\n`, 'utf8');
+    const stalePublish = await run('src/data-model/versioning/cli.ts', ['publish', '--work', thirdOutput.workDir]);
+    if (stalePublish.code !== 1 || !/базовая Версия модели 1 не последняя — опубликована Версия модели 2/.test(stalePublish.stderr)) {
+      fail(`публикация устаревшего черновика: ожидался код 1 и причина, получен ${stalePublish.code}: ${stalePublish.stderr}`);
+    }
+    const staleLatest = JSON.parse(new TextDecoder().decode(await s3.getObject(`models/${MODEL}/latest.json`) ?? new Uint8Array())) as { version: number };
+    if (staleLatest.version !== 2) {
+      fail(`latest.json изменился после отказа публикации: ${staleLatest.version}`);
+    }
+
+    await versioning(['clean', '--work', thirdOutput.workDir]);
     await versioning(['clean', '--work', reopenOutput.workDir]);
     await versioning(['clean', '--work', workDir]);
 
-    // 6. Уборка S3: учебная модель удаляется целиком по известным ключам.
-    createdObjects.push(`models/${MODEL}/latest.json`, `models/${MODEL}/versions/1/manifest.json`);
+    // 9. Уборка S3: учебная модель удаляется целиком по известным ключам.
+    createdObjects.push(`models/${MODEL}/latest.json`, `models/${MODEL}/versions/1/manifest.json`, `models/${MODEL}/versions/2/manifest.json`);
     for (const entry of manifest.files) {
       createdObjects.push(`models/${MODEL}/versions/1/${entry.path}`);
     }
-    createdObjects.push(`models/${MODEL}/changes/${openOutput.changeId}/files.json`);
-    const draftRecord = await s3.getObject(`models/${MODEL}/changes/${openOutput.changeId}/files.json`);
-    if (draftRecord !== null) {
-      const draft = JSON.parse(new TextDecoder().decode(draftRecord)) as { readonly files: readonly string[] };
-      for (const path of draft.files) {
-        createdObjects.push(`models/${MODEL}/changes/${openOutput.changeId}/${path}`);
+    for (const entry of manifest2.files) {
+      createdObjects.push(`models/${MODEL}/versions/2/${entry.path}`);
+    }
+    for (const changeId of [openOutput.changeId, reopenOutput.changeId, thirdOutput.changeId]) {
+      createdObjects.push(`models/${MODEL}/changes/${changeId}/files.json`);
+      const draftRecord = await s3.getObject(`models/${MODEL}/changes/${changeId}/files.json`);
+      if (draftRecord !== null) {
+        const draft = JSON.parse(new TextDecoder().decode(draftRecord)) as { readonly files: readonly string[] };
+        for (const path of draft.files) {
+          createdObjects.push(`models/${MODEL}/changes/${changeId}/${path}`);
+        }
       }
     }
     for (const key of createdObjects) {
@@ -197,7 +324,7 @@ async function main(): Promise<void> {
   }
 
   console.log(
-    'Проверка «рабочая» Версионирования пройдена: бакет подготовлен, учебная модель сформирована командами, черновик записан в S3, Версия модели 1 опубликована с комплектом, скачанное по манифесту равно рабочему каталогу, повторное открытие получило версию 1 как базовую, созданное удалено.',
+    'Проверка «рабочая» Версионирования пройдена: бакет подготовлен, учебная модель сформирована командами, черновик записан в S3, Версия модели 1 опубликована с комплектом, скачанное по манифесту равно рабочему каталогу, повторное открытие получило версию 1 как базовую с комплектом в base/kit/, Версия модели 2 опубликована накопительным комплектом — changeset Версии 1 на прежних путях, дополнения рядом, комплект равен экспорту с --base-kit, публикация против устаревшей базовой версии отказала, созданное удалено.',
   );
 }
 

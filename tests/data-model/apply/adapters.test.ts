@@ -146,3 +146,146 @@ test('Index JSON: имя индекса из префикса цели', async (
     ['opensearch/forge_customer.json', 'opensearch/forge_order.json'],
   );
 });
+
+/** Модель с Role и User — база для дополнений сценария «Имена дополнений». */
+function roleUserModel(): DomainModel {
+  return {
+    entities: [
+      {
+        name: 'User',
+        attributes: [
+          { name: 'id', type: { kind: 'identifier', idMessageFullName: 'case.UserId' }, optional: false },
+          { name: 'email', type: { kind: 'scalar', scalar: 'string' }, optional: false },
+          { name: 'role', type: { kind: 'enum', enumFullName: 'case.Role' }, optional: false },
+        ],
+      },
+    ],
+    enums: [{ name: 'Role', fullName: 'case.Role', values: ['ROLE_ADMIN', 'ROLE_GUEST', 'ROLE_USER'] }],
+  };
+}
+
+/** Дополнения сценария «Имена дополнений»: GUEST между ADMIN и USER,
+ *  Сущность Order, Атрибут is_active с optional Сущности User. */
+function namesScenarioAdditions() {
+  const model = roleUserModel();
+  return {
+    model,
+    additions: {
+      enums: [],
+      enumValues: [
+        { typeName: 'role', value: 'ROLE_GUEST', position: { kind: 'before' as const, ref: 'ROLE_USER' } },
+      ],
+      entities: [
+        {
+          name: 'Order',
+          attributes: [
+            { name: 'id', type: { kind: 'identifier' as const, idMessageFullName: 'case.OrderId' }, optional: false },
+            { name: 'amount', type: { kind: 'scalar' as const, scalar: 'int32' as const }, optional: false },
+            { name: 'user_id', type: { kind: 'identifier' as const, idMessageFullName: 'case.UserId' }, optional: false },
+          ],
+        },
+      ],
+      attributes: [
+        {
+          entityName: 'User',
+          attribute: { name: 'is_active', type: { kind: 'scalar' as const, scalar: 'bool' as const }, optional: true },
+        },
+      ],
+      mapping: [],
+    },
+  };
+}
+
+test('Имена дополнений: update_type, create_table, update_table, primarykey', () => {
+  const { model, additions } = namesScenarioAdditions();
+  const adapter = new LiquibaseChangelogAdapter();
+  const files = adapter.render(model, { schema: 'public' }, baseStamp(), additions);
+  assert.deepEqual(
+    files.map((f) => f.path),
+    [
+      'changelogs/root-changelog.xml',
+      'changelogs/objects/types/Version20261209001500_update_type_role_add_value_role_guest.sql',
+      'changelogs/objects/tables/Version20261209001600_create_table_order.sql',
+      'changelogs/objects/tables/Version20261209001700_update_table_user_add_is_active.sql',
+      'changelogs/objects/primarykeys/Version20261209001800_create_primarykey_order.sql',
+      'changelogs/objects/foreignkeys/Version20261209001900_create_foreignkey_order_user_id.sql',
+    ],
+  );
+});
+
+test('SQL дополнений: позиция BEFORE, IF NOT EXISTS, пустой откат, колонка без NOT NULL', () => {
+  const { model, additions } = namesScenarioAdditions();
+  const adapter = new LiquibaseChangelogAdapter();
+  const files = adapter.render(model, { schema: 'public' }, baseStamp(), additions);
+  const byPath = new Map(files.map((file) => [file.path, file.content]));
+
+  const value = byPath.get('changelogs/objects/types/Version20261209001500_update_type_role_add_value_role_guest.sql') ?? '';
+  assert.match(value, /ALTER TYPE "role" ADD VALUE IF NOT EXISTS 'ROLE_GUEST' BEFORE 'ROLE_USER';/);
+  assert.match(value, /-- rollback empty/);
+
+  const column = byPath.get('changelogs/objects/tables/Version20261209001700_update_table_user_add_is_active.sql') ?? '';
+  assert.match(column, /ALTER TABLE "public"\."user" ADD COLUMN "is_active" boolean;/);
+  assert.doesNotMatch(column, /NOT NULL/);
+  assert.match(column, /-- rollback ALTER TABLE "public"\."user" DROP COLUMN "is_active";/);
+});
+
+test('Значение в конце перечисления — AFTER последнего', () => {
+  const { model, additions } = namesScenarioAdditions();
+  (additions as { enumValues: { typeName: string; value: string; position: { kind: 'before' | 'after'; ref: string } }[] }).enumValues = [
+    { typeName: 'role', value: 'ROLE_MODERATOR', position: { kind: 'after' as const, ref: 'ROLE_USER' } },
+  ];
+  const adapter = new LiquibaseChangelogAdapter();
+  const files = adapter.render(model, { schema: 'public' }, baseStamp(), additions);
+  const value = files.find((file) => file.path.includes('add_value_role_moderator'))?.content ?? '';
+  assert.match(value, /ADD VALUE IF NOT EXISTS 'ROLE_MODERATOR' AFTER 'ROLE_USER';/);
+});
+
+test('Дополнения mapping: файл с новыми полями в properties, только у существующих', () => {
+  const model = roleUserModel();
+  const adapter = new OpensearchIndexAdapter();
+  const files = adapter.render(
+    model,
+    { indexPrefix: '' },
+    {
+      enums: [],
+      enumValues: [],
+      entities: [{ name: 'Order', attributes: [] }],
+      attributes: [
+        {
+          entityName: 'User',
+          attribute: { name: 'is_active', type: { kind: 'scalar', scalar: 'bool' }, optional: true },
+        },
+      ],
+      mapping: [
+        {
+          entityName: 'User',
+          attributes: [{ name: 'is_active', type: { kind: 'scalar', scalar: 'bool' }, optional: true }],
+        },
+      ],
+    },
+  );
+  assert.deepEqual(
+    files.filter((file) => file.path.startsWith('opensearch-mapping/')).map((file) => file.path),
+    ['opensearch-mapping/user.json'],
+  );
+  const mapping = JSON.parse(files.find((file) => file.path === 'opensearch-mapping/user.json')?.content ?? '{}');
+  assert.deepEqual(Object.keys(mapping.properties), ['is_active']);
+  assert.equal(files.some((file) => file.path === 'opensearch/order.json'), false, 'новая Сущность — полный Index JSON, не mapping');
+});
+
+test('Дополнения mapping без новых Атрибутов и новый черновик: файлов нет', () => {
+  const model = roleUserModel();
+  const adapter = new OpensearchIndexAdapter();
+  assert.deepEqual(
+    adapter.render(model, { indexPrefix: '' }, { enums: [], enumValues: [], entities: [], attributes: [], mapping: [] }).filter(
+      (file) => file.path.startsWith('opensearch-mapping/'),
+    ),
+    [],
+    'нет новых Атрибутов — файлов дополнений нет',
+  );
+  assert.deepEqual(
+    adapter.render(model, { indexPrefix: '' }).filter((file) => file.path.startsWith('opensearch-mapping/')),
+    [],
+    'новый черновик — файлов дополнений нет',
+  );
+});

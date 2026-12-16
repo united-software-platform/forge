@@ -67,9 +67,26 @@ export class PublishVersionUseCase {
       return { status: 'refused', reason: `для публикации нет ${missing}` };
     }
 
-    // Комплект Данных наката — сборкой «Наката» в память, в kit/ версии.
+    // Изменённое Изменение модели: публикация требует последнюю базовую
+    // Версию модели — после открытия опубликована более поздняя, и дополнения
+    // выведены против прежней; комплект собрался бы неполным.
+    if (record.baseVersion !== undefined && latest !== null && latest.version !== record.baseVersion) {
+      return {
+        status: 'refused',
+        reason:
+          `базовая Версия модели ${record.baseVersion} не последняя — опубликована Версия модели ${latest.version}; ` +
+          'дополнения выведены против прежней базовой Версии модели, откройте Изменение модели заново',
+      };
+    }
+
+    // Комплект Данных наката — сборкой «Наката» в память, в kit/ версии;
+    // изменённое Изменение модели собирает накопительный комплект: базовый
+    // комплект из base/kit/ переходит в него на прежних путях.
     const kitExport = this.deps.kitExport(input.workDir);
-    const kitOutput = await kitExport.assemble({ origin: versionRoot });
+    const kitOutput = await kitExport.assemble({
+      origin: versionRoot,
+      ...(record.baseVersion === undefined ? {} : { expectsBaseKit: true }),
+    });
     if (kitOutput.status === 'incomplete') {
       return { status: 'refused', reason: `Данные наката неполны: нет ${kitOutput.missing}` };
     }

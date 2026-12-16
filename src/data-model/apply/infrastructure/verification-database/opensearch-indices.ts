@@ -64,6 +64,16 @@ export class OpensearchVerificationIndices implements SearchIndices {
     }
   }
 
+  async applyMapping(indexName: string, body: string): Promise<void> {
+    const response = await this.request(`/${encodeURIComponent(indexName)}/_mapping`, {
+      method: 'PUT',
+      body,
+    });
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status} ${await response.text()}`);
+    }
+  }
+
   private async request(
     path: string,
     init: { method?: string; body?: string },

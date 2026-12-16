@@ -143,6 +143,18 @@ test('открытие изменённой модели: модуль базо�
       { path: 'model/proto/kwork/model.proto', bytes: new TextEncoder().encode('p') },
     ],
   );
+  reader.versionFiles.set(
+    'kwork/3/kit',
+    [
+      { path: 'kit/changelogs/root-changelog.xml', bytes: new TextEncoder().encode('<root/>') },
+      { path: 'kit/changelogs/objects/types/Version20261210000000_create_type_role.sql', bytes: new TextEncoder().encode('-- sql') },
+      { path: 'kit/opensearch/order.json', bytes: new TextEncoder().encode('{}') },
+      { path: 'kit/liquibase_libs/postgresql.jar', bytes: new TextEncoder().encode('jar') },
+      { path: 'kit/README.md', bytes: new TextEncoder().encode('readme') },
+      { path: 'kit/apply.sh', bytes: new TextEncoder().encode('#!/bin/bash') },
+      { path: 'kit/manifest.json', bytes: new TextEncoder().encode('{}') },
+    ],
+  );
 
   const output = await open.execute({ model: 'kwork' });
   assert.deepEqual(output, {
@@ -152,8 +164,22 @@ test('открытие изменённой модели: модуль базо�
     model: 'kwork',
     kind: 'changed',
     baseVersion: 3,
+    baseKitDir: '.tmp/model-work/c-1/base/kit',
   });
-  assert.deepEqual(workingCopies.written[0].files.map((file) => file.path), ['buf.yaml', 'proto/kwork/model.proto']);
+  assert.deepEqual(
+    workingCopies.written[0].files.map((file) => file.path),
+    ['buf.yaml', 'proto/kwork/model.proto'],
+    'модуль модели — в корень рабочего каталога',
+  );
+  assert.deepEqual(
+    workingCopies.written[1].files.map((file) => file.path),
+    [
+      'base/kit/changelogs/root-changelog.xml',
+      'base/kit/changelogs/objects/types/Version20261210000000_create_type_role.sql',
+      'base/kit/opensearch/order.json',
+    ],
+    'комплект базовой Версии модели — в base/kit/ без драйвера, инструкции, сценария и манифеста',
+  );
 });
 
 test('базовая версия неполна — отказ', async () => {

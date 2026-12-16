@@ -350,11 +350,161 @@ async function main(): Promise<void> {
     }
   }
 
+  // 12. Комплект с дополнениями: вывод изменённого черновика с базовым
+  // комплектом (копия комплекта Версии 1), накопительный комплект — на цели
+  // предыдущей Версии модели и на чистые цели.
+  const changedProjectDir = join(forgeRoot, 'tests/support/project-changed');
+  await run(process.execPath, ['src/data-model/apply/cli.ts', changedProjectDir, '--base-kit', exported], forgeRoot, {
+    ...process.env,
+  }).then((result) => {
+    if (result.code !== 0) {
+      fail(`вывод дополнений с базовым комплектом завершился кодом ${result.code}: ${result.stderr}`);
+    }
+  });
+  const deltaExported = await mkdtemp(join(tmpdir(), 'forge-kit-delta-'));
+  const deltaExportRun = await run(
+    process.execPath,
+    ['src/data-model/apply/cli.ts', changedProjectDir, 'export', '--dest', deltaExported, '--base-kit', exported],
+    forgeRoot,
+    process.env,
+  );
+  if (deltaExportRun.code !== 0) {
+    fail(`экспорт накопительного комплекта завершился кодом ${deltaExportRun.code}: ${deltaExportRun.stderr}`);
+  }
+  const deltaConsumerDir = await mkdtemp(join(tmpdir(), 'forge-kit-delta-consumer-'));
+  await cp(deltaExported, join(deltaConsumerDir, 'kit'), { recursive: true });
+  const deltaKitDir = join(deltaConsumerDir, 'kit');
+  await chmod(join(deltaKitDir, 'apply.sh'), 0o755);
+  const deltaChangesetCount = await kitChangesetCount(deltaKitDir);
+  const deltaIndexBases = await kitIndexBases(deltaKitDir);
+
+  // 12а. Цели предыдущей Версии модели: накат комплекта Версии 1, строка
+  // данных, затем комплект с дополнениями — только дополнения и применяются.
+  await maintenanceQuery(`CREATE DATABASE ${DATABASE_NAME}`);
+  await run('./apply.sh', [], kitDir, consumerEnv()).then((result) => {
+    if (result.code !== 0) {
+      fail(`накат базового комплекта на цели предыдущей Версии завершился кодом ${result.code}: ${result.stderr}`);
+    }
+  });
+  const rowsAfterBase = await countTableRows(DATABASE_NAME, 'databasechangelog');
+  const dataClient = new pg.Client(pgConfig(DATABASE_NAME));
+  await dataClient.connect();
+  try {
+    await dataClient.query(
+      "INSERT INTO customer (id, name, birth_date) VALUES ('11111111-1111-1111-1111-111111111111', 'Иван', '1990-01-01')",
+    );
+  } finally {
+    await dataClient.end();
+  }
+  const baseUuids = new Map<string, string>();
+  for (const indexName of indexNames) {
+    baseUuids.set(indexName, await indexUuid(indexName));
+  }
+
+  const deltaApply = await run('./apply.sh', [], deltaKitDir, consumerEnv());
+  if (deltaApply.code !== 0) {
+    fail(`накат комплекта с дополнениями на цели предыдущей Версии завершился кодом ${deltaApply.code}\nstdout: ${deltaApply.stdout}\nstderr: ${deltaApply.stderr}`);
+  }
+  const rowsAfterDelta = await countTableRows(DATABASE_NAME, 'databasechangelog');
+  const deltaFileCount = deltaChangesetCount - changesetCount;
+  if (rowsAfterDelta !== rowsAfterBase + deltaFileCount) {
+    fail(`строк databasechangelog выросло на ${rowsAfterDelta - rowsAfterBase}, а файлов дополнений ${deltaFileCount}`);
+  }
+  const dataCheck = new pg.Client(pgConfig(DATABASE_NAME));
+  await dataCheck.connect();
+  try {
+    const row = await dataCheck.query<{ rows: number }>(
+      "SELECT count(*)::int AS rows FROM customer WHERE name = 'Иван'",
+    );
+    if (row.rows[0].rows !== 1) {
+      fail('строка данных не пережила накат дополнений');
+    }
+  } finally {
+    await dataCheck.end();
+  }
+  for (const indexName of indexNames) {
+    if ((await indexUuid(indexName)) !== baseUuids.get(indexName)) {
+      fail(`прежний индекс ${indexName} пересоздан при накате дополнений`);
+    }
+  }
+  const customerMapping = await (await fetch(`https://127.0.0.1:${osPort()}/${INDEX_PREFIX}customer/_mapping`, { headers: osHeaders() })).json() as Record<string, { mappings?: { properties?: Record<string, unknown> } }>;
+  const customerProperties = customerMapping[`${INDEX_PREFIX}customer`]?.mappings?.properties;
+  if (customerProperties === undefined || !('vip' in customerProperties)) {
+    fail('mapping прежнего индекса не получил новое поле vip');
+  }
+  if ((await indexStatus(`${INDEX_PREFIX}shipment`)) !== 200) {
+    fail('новый индекс shipment не создан комплектом с дополнениями');
+  }
+  for (const [targetArgs, title] of [
+    [['--target', 'postgresql', '--database', DATABASE_NAME], 'реляционная цель'],
+    [['--target', 'opensearch', '--index-prefix', INDEX_PREFIX], 'поисковая цель'],
+  ] as const) {
+    const result = await run(
+      process.execPath,
+      ['src/data-model/verification/cli.ts', changedProjectDir, ...targetArgs],
+      forgeRoot,
+      { ...process.env, NODE_TLS_REJECT_UNAUTHORIZED: '0' },
+    );
+    if (result.code !== 0) {
+      fail(`Сверка 3 (${title}) на цели базовой Версии дала код ${result.code}: ${result.stdout}${result.stderr}`);
+    }
+  }
+
+  // 12б. Чистые цели: тот же комплект — то же состояние, повторный запуск —
+  // код 0 без изменений.
+  await maintenanceQuery(`DROP DATABASE IF EXISTS ${DATABASE_NAME} WITH (FORCE)`);
+  await maintenanceQuery(`CREATE DATABASE ${DATABASE_NAME}`);
+  for (const indexName of deltaIndexBases.map((base) => `${INDEX_PREFIX}${base}`)) {
+    await fetch(`https://127.0.0.1:${osPort()}/${indexName}`, {
+      method: 'DELETE',
+      headers: osHeaders(),
+    }).catch(() => undefined);
+  }
+  const cleanApply = await run('./apply.sh', [], deltaKitDir, consumerEnv());
+  if (cleanApply.code !== 0) {
+    fail(`накат комплекта с дополнениями на чистые цели завершился кодом ${cleanApply.code}\nstdout: ${cleanApply.stdout}\nstderr: ${cleanApply.stderr}`);
+  }
+  if ((await countTableRows(DATABASE_NAME, 'databasechangelog')) !== deltaChangesetCount) {
+    fail('на чистых целях применены не все changeset накопительного комплекта');
+  }
+  for (const [targetArgs, title] of [
+    [['--target', 'postgresql', '--database', DATABASE_NAME], 'реляционная цель'],
+    [['--target', 'opensearch', '--index-prefix', INDEX_PREFIX], 'поисковая цель'],
+  ] as const) {
+    const result = await run(
+      process.execPath,
+      ['src/data-model/verification/cli.ts', changedProjectDir, ...targetArgs],
+      forgeRoot,
+      { ...process.env, NODE_TLS_REJECT_UNAUTHORIZED: '0' },
+    );
+    if (result.code !== 0) {
+      fail(`Сверка 3 (${title}) на чистых целях дала код ${result.code}: ${result.stdout}${result.stderr}`);
+    }
+  }
+  const deltaRerun = await run('./apply.sh', [], deltaKitDir, consumerEnv());
+  if (deltaRerun.code !== 0) {
+    fail(`повторный запуск комплекта с дополнениями завершился кодом ${deltaRerun.code}\nstdout: ${deltaRerun.stdout}\nstderr: ${deltaRerun.stderr}`);
+  }
+  if ((await countTableRows(DATABASE_NAME, 'databasechangelog')) !== deltaChangesetCount) {
+    fail('повторный запуск изменил databasechangelog');
+  }
+
+  // 13. Уборка второй серии: база и индексы удалены.
+  await maintenanceQuery(`DROP DATABASE IF EXISTS ${DATABASE_NAME} WITH (FORCE)`);
+  for (const indexName of deltaIndexBases.map((base) => `${INDEX_PREFIX}${base}`)) {
+    await fetch(`https://127.0.0.1:${osPort()}/${indexName}`, {
+      method: 'DELETE',
+      headers: osHeaders(),
+    }).catch(() => undefined);
+  }
+
   await rm(consumerDir, { recursive: true, force: true });
   await rm(exported, { recursive: true, force: true });
+  await rm(deltaConsumerDir, { recursive: true, force: true });
+  await rm(deltaExported, { recursive: true, force: true });
 
   console.log(
-    `Проверка «рабочая» комплекта пройдена: apply.sh накатил ${changesetCount} changeset и ${indexNames.length} индексов из копии вне forge, заранее существовавший индекс пропущен с прежним идентификатором, повторный запуск — код 0 без новых строк databasechangelog, накат без префикса создал и убрал индексы, неверные учётные данные — код 1 с пояснением о пустых целях, Сверка 3 по обеим целям — код 0, пароль аргументом отклонён, созданное удалено.`,
+    `Проверка «рабочая» комплекта пройдена: apply.sh накатил ${changesetCount} changeset и ${indexNames.length} индексов из копии вне forge, заранее существовавший индекс пропущен с прежним идентификатором, повторный запуск — код 0 без новых строк databasechangelog, накат без префикса создал и убрал индексы, неверные учётные данные — код 1 с пояснением о пустых целях, Сверка 3 по обеим целям — код 0, пароль аргументом отклонён, созданное удалено. Комплект с дополнениями (${deltaFileCount} файлов) накатился на цели предыдущей Версии модели — строка данных на месте, прежние индексы не пересозданы, mapping получил новое поле — и на чистые цели, повторный запуск — код 0.`,
   );
 }
 

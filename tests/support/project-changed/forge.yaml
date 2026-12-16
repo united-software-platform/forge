@@ -1,0 +1,5 @@
+targets:
+  postgresql:
+    schema: public
+  opensearch:
+    index_prefix: ""

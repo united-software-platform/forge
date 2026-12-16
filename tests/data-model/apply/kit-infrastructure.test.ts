@@ -183,8 +183,22 @@ test('инструкция комплекта: повторный запуск �
   const readme = renderKitReadme('снимок');
   assert.match(readme, /## Переход между версиями/);
   assert.match(readme, /Повторный запуск безопасен/);
-  assert.match(readme, /пустые цели/);
-  assert.match(readme, /поверх базы предыдущей не поддерживается/);
+  assert.match(readme, /пустые цели и на цели предыдущей Версии модели/);
+  assert.match(readme, /существующие индексы не пересоздаются и получают новые/);
+  assert.match(readme, /более ранней, чем предыдущая/);
+  assert.doesNotMatch(readme, /поверх базы предыдущей не поддерживается/);
+  assert.match(readme, /opensearch-mapping\//);
+});
+
+test('сценарий наката: дополнения mapping идут после создания индексов', async () => {
+  const script = renderApplyScript();
+  const putIndexAt = script.indexOf('"$index_url"');
+  const mappingAt = script.indexOf('/_mapping');
+  assert.notEqual(putIndexAt, -1, 'создание индекса присутствует');
+  assert.notEqual(mappingAt, -1, 'дополнение mapping присутствует');
+  assert.ok(putIndexAt < mappingAt, 'дополнение mapping идёт после создания индексов');
+  assert.match(script, /--data-binary @"\$mapping_json"/);
+  assert.match(script, /mapping дополнено — \$mapping_applied/);
 });
 
 /** Состав комплекта с двоичным пакетом драйвера — материал тестов писателей и документа. */

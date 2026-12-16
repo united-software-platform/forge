@@ -17,6 +17,7 @@ import { createModelReader } from '../index.ts';
 import { createConfigReader } from '../index.ts';
 import { VerificationDatabaseName, VerificationIndexPrefix } from '../apply/index.ts';
 import { ModelDraftImageBuilder } from './infrastructure/draft-image-builder.ts';
+import { readBaseKitIndices } from '../apply/index.ts';
 import { PostgresqlSchemaReader } from './infrastructure/postgresql/schema-reader.ts';
 import { OpensearchSchemaReader } from './infrastructure/opensearch/schema-reader.ts';
 import { StdoutReportWriter } from './infrastructure/stdout-report-writer.ts';
@@ -51,6 +52,7 @@ try {
       port: { type: 'string' },
       user: { type: 'string' },
       'index-prefix': { type: 'string' },
+      'base-kit': { type: 'string' },
     },
     allowPositionals: true,
     strict: true,
@@ -107,8 +109,12 @@ if (subcommand === 'check-apply-data') {
       env: process.env,
       reporter,
     });
+    // Базовый комплект: имена его индексов — какие индексы на цели ожидаемы.
+    const baseKitDir = option('base-kit');
+    const baseKitIndices = baseKitDir === undefined ? undefined : await readBaseKitIndices(resolve(forgeRoot, baseKitDir));
     const output = await new CheckApplyDataUseCase({ probe, reporter }).execute({
       indexPrefix: indexPrefix.value,
+      ...(baseKitIndices === undefined ? {} : { baseKitIndices }),
     });
     process.exit(output.status === 'applicable' ? 0 : 1);
   } catch (error) {
@@ -120,6 +126,14 @@ if (subcommand === 'check-apply-data') {
     process.stderr.write(`Команда аварийно завершилась: ${error instanceof Error ? error.message : String(error)}\n`);
     process.exit(2);
   }
+}
+
+// Флаг --base-kit принимает только Сверка 2.
+if (option('base-kit') !== undefined && subcommand !== 'check-apply-data') {
+  failUsage('флаг --base-kit принимает только подкоманда check-apply-data');
+}
+if (argv.filter((arg) => arg === '--base-kit' || arg.startsWith('--base-kit=')).length > 1) {
+  failUsage('флаг --base-kit задаётся один раз');
 }
 
 // --- Сверка 3 — сверка Модели из базы данных с черновиком -----------------
