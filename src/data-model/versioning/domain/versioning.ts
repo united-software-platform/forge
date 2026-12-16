@@ -2,7 +2,10 @@
 // Изменения модели, номер Версии модели, манифест версии, ссылка и контракт
 // записи хранилища. Хранилище хранит Модель данных и Данные наката: черновик
 // Изменения модели — зеркало рабочего каталога, Версия модели — модуль модели
-// и комплект Данных наката, замкнутый манифестом версии.
+// и комплект Данных наката, замкнутый манифестом версии. Changeset комплекта
+// живут в истории наката модели — накопительной области вне Версии модели;
+// соответствие пути файла в материале и ключа в области модели задаёт
+// раскладка манифеста версии.
 
 /** Имя модели — один сегмент: строчные латинские буквы, цифры и дефисы,
  *  начинается и заканчивается буквой или цифрой; сегмент ключа S3. */
@@ -63,19 +66,23 @@ export class VersionNumber {
   }
 }
 
-/** Запись манифеста версии: путь файла Версии модели, контрольная сумма
- *  SHA-256 и размер. */
+/** Запись манифеста версии: путь файла Версии модели, ключ в области модели
+ *  (раскладка 2), контрольная сумма SHA-256 и размер. */
 export interface VersionManifestEntry {
   readonly path: string;
+  readonly key?: string;
   readonly sha256: string;
   readonly size: number;
 }
 
-/** Манифест версии: файлы model/ и kit/ с суммами и размерами; замыкает
- *  публикацию и сам себя не перечисляет. */
+/** Манифест версии: файлы model/ и kit/ с путями, ключами, суммами и
+ *  размерами; замыкает публикацию и сам себя не перечисляет. Поле layout
+ *  называет раскладку: 2 — с историей наката; отсутствие поля — прежняя
+ *  раскладка, комплект целиком в области версии. */
 export interface VersionManifest {
   readonly model: string;
   readonly version: number;
+  readonly layout?: number;
   readonly files: readonly VersionManifestEntry[];
 }
 
@@ -108,17 +115,22 @@ export interface DraftSnapshot {
   readonly files: readonly StoredFile[];
 }
 
-/** Версия модели для публикации: файлы model/ и kit/ с суммами. */
+/** Версия модели для публикации: история — changeset комплекта с путями
+ *  kit/changelogs/objects/**, файлы — прочий материал Версии модели:
+ *  модуль модели, Index JSON, дополнения mapping и упаковку комплекта. */
 export interface VersionSnapshot {
   readonly model: string;
   readonly version: number;
+  readonly history: readonly StoredFile[];
   readonly files: readonly StoredFile[];
 }
 
 /** Контракт записи хранилища: запись черновика — зеркало: файлы, исчезнувшие
  *  из перечня, удаляются, перечень последней записи замыкает её; публикация
- *  пишет файлы Версии модели, затем манифест версии, затем latest.json.
- *  Опубликованная Версия модели больше не меняется [CLAR-003]. */
+ *  пишет историю наката, затем файлы Версии модели, затем манифест версии,
+ *  затем latest.json. История только дополняется: существующий файл с той же
+ *  суммой пропускается, с иной — отказ до всякой записи. Опубликованная
+ *  Версия модели больше не меняется [CLAR-003]. */
 export interface ModelStorage {
   recordDraft(snapshot: DraftSnapshot): Promise<void>;
   publishVersion(snapshot: VersionSnapshot): Promise<PublishedVersion>;
@@ -143,6 +155,46 @@ export function referenceOf(published: PublishedVersion): Reference {
     version: published.manifest.version,
     sha256: published.manifestSha256,
   };
+}
+
+/** Ключ файла Версии модели в области модели — по таблице соответствия
+ *  раскладки 2: changeset комплекта — в историю наката changelog/objects/,
+ *  модуль модели, Index JSON, дополнения mapping и упаковка комплекта —
+ *  в область Версии модели versions/<номер>/. Ключ относителен к корню
+ *  models/<модель>/. Путь вне раскладки — ошибка. */
+export function storageKeyOf(version: number, path: string): string {
+  if (path.startsWith('model/')) {
+    return `versions/${version}/${path}`;
+  }
+  if (path.startsWith('kit/changelogs/objects/')) {
+    return `changelog/objects/${path.slice('kit/changelogs/objects/'.length)}`;
+  }
+  if (path.startsWith('kit/opensearch/')) {
+    return `versions/${version}/opensearch/${path.slice('kit/opensearch/'.length)}`;
+  }
+  if (path.startsWith('kit/opensearch-mapping/')) {
+    return `versions/${version}/opensearch-mapping/${path.slice('kit/opensearch-mapping/'.length)}`;
+  }
+  if (path.startsWith('kit/')) {
+    return `versions/${version}/${path}`;
+  }
+  throw new Error(`путь файла Версии модели не входит в раскладку хранения: «${path}»`);
+}
+
+/** Ключ записи манифеста версии в области модели — по раскладке манифеста:
+ *  раскладка 2 — ключ записи; поля нет — прежняя раскладка, номер версии
+ *  и путь; иная раскладка — отказ. Ключ относителен к models/<модель>/. */
+export function entryKeyOf(manifest: VersionManifest, entry: VersionManifestEntry): string {
+  if (manifest.layout === undefined) {
+    return `versions/${manifest.version}/${entry.path}`;
+  }
+  if (manifest.layout === 2) {
+    if (typeof entry.key !== 'string' || entry.key === '') {
+      throw new Error(`запись манифеста версии раскладки 2 без ключа: «${entry.path}»`);
+    }
+    return entry.key;
+  }
+  throw new Error(`манифест версии ${manifest.model}/${manifest.version} называет неподерживаемую раскладку: ${manifest.layout}`);
 }
 
 /** Путь внутри корня forge: непустой, без сегмента «..», абсолютный — только

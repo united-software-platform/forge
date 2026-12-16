@@ -5,7 +5,7 @@
 // в память, подготовка бакета. Импорт внутренних файлов операции из другого
 // контекста запрещён — только отсюда.
 
-export { ChangeId, ModelName, VersionNumber, insideForge, missingPublishPart, referenceOf } from './domain/versioning.ts';
+export { ChangeId, ModelName, VersionNumber, entryKeyOf, insideForge, missingPublishPart, referenceOf, storageKeyOf } from './domain/versioning.ts';
 export type {
   DraftSnapshot,
   ModelStorage,

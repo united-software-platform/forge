@@ -14,7 +14,9 @@ export interface LatestVersion {
 }
 
 /** Порт чтения хранилища: latest.json и файлы Версии модели по манифесту —
- *  с проверкой контрольных сумм каждого файла. null — Версии модели нет. */
+ *  каждый файл читается по ключу манифеста, поддерживаются обе раскладки
+ *  (с историей наката и прежняя), с проверкой контрольных сумм каждого
+ *  файла. null — Версии модели нет. */
 export interface VersioningReader {
   latestVersion(model: string): Promise<LatestVersion | null>;
   readVersionFiles(model: string, version: number, area: 'model' | 'kit'): Promise<readonly StoredFile[] | null>;

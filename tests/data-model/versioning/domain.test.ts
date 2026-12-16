@@ -8,9 +8,11 @@ import {
   ChangeId,
   ModelName,
   VersionNumber,
+  entryKeyOf,
   insideForge,
   missingPublishPart,
   referenceOf,
+  storageKeyOf,
 } from '../../../src/data-model/versioning/index.ts';
 
 test('имя модели — один сегмент строчных букв, цифр и дефисов', () => {
@@ -55,6 +57,39 @@ test('ссылка называет модель, номер и сумму ма�
   assert.deepEqual(Object.keys(reference).sort(), ['model', 'sha256', 'version']);
   assert.equal(reference.model, 'kwork');
   assert.equal(reference.version, 2);
+});
+
+test('ключ хранения — пять ветвей соответствия пути и ключа', () => {
+  assert.equal(storageKeyOf(3, 'model/proto/kwork/model.proto'), 'versions/3/model/proto/kwork/model.proto');
+  assert.equal(
+    storageKeyOf(3, 'kit/changelogs/objects/types/Version20261216000000_create_type_role.sql'),
+    'changelog/objects/types/Version20261216000000_create_type_role.sql',
+  );
+  assert.equal(storageKeyOf(3, 'kit/opensearch/order.json'), 'versions/3/opensearch/order.json');
+  assert.equal(storageKeyOf(3, 'kit/opensearch-mapping/order.json'), 'versions/3/opensearch-mapping/order.json');
+  assert.equal(storageKeyOf(3, 'kit/changelogs/root-changelog.xml'), 'versions/3/kit/changelogs/root-changelog.xml');
+  assert.equal(storageKeyOf(3, 'kit/apply.sh'), 'versions/3/kit/apply.sh');
+  assert.throws(() => storageKeyOf(3, 'apply-data/opensearch/order.json'), /не входит в раскладку хранения/);
+});
+
+test('ключ записи манифеста: раскладка 2 — по ключу, без поля — номер и путь, иная — отказ', () => {
+  const layout2 = { model: 'kwork', version: 2, layout: 2, files: [] };
+  assert.equal(
+    entryKeyOf(layout2, { path: 'kit/changelogs/objects/tables/a.sql', key: 'changelog/objects/tables/a.sql', sha256: 'a'.repeat(64), size: 1 }),
+    'changelog/objects/tables/a.sql',
+  );
+  assert.throws(
+    () => entryKeyOf(layout2, { path: 'model/buf.yaml', sha256: 'a'.repeat(64), size: 1 }),
+    /без ключа: «model\/buf\.yaml»/,
+  );
+
+  const former = { model: 'kwork', version: 2, files: [] };
+  assert.equal(entryKeyOf(former, { path: 'kit/opensearch/order.json', sha256: 'a'.repeat(64), size: 1 }), 'versions/2/kit/opensearch/order.json');
+
+  assert.throws(
+    () => entryKeyOf({ model: 'kwork', version: 2, layout: 3, files: [] }, { path: 'model/buf.yaml', sha256: 'a'.repeat(64), size: 1 }),
+    /называет неподерживаемую раскладку: 3/,
+  );
 });
 
 test('путь внутри корня forge: без «..», абсолютный — только под корнем', () => {

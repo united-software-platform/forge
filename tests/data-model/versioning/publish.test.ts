@@ -2,6 +2,9 @@
 // идемпотентная повторная публикация, отказы кодом 1 (нет модуля модели,
 // неполные Данные наката, модель уже в S3), комплект публикации равен
 // экспорту комплекта.
+// Задача 3.1 изменения apply-data-history: комплект раскладывается по местам —
+// changeset kit/changelogs/objects/** в историю наката, прочее — в файлы
+// Версии модели; накопительная сборка передаёт expectsBaseKit: true.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -28,6 +31,7 @@ import type {
 
 const KIT_FILES: readonly KitFile[] = [
   { path: 'changelogs/root-changelog.xml', bytes: new TextEncoder().encode('<r/>') },
+  { path: 'changelogs/objects/types/Version20261216000000_create_type_role.sql', bytes: new TextEncoder().encode('-- тип') },
   { path: 'opensearch/order.json', bytes: new TextEncoder().encode('{}') },
   { path: 'manifest.json', bytes: new TextEncoder().encode('{}') },
 ];
@@ -168,6 +172,11 @@ test('публикация: Версия модели 1, комплект — в
       'kit/opensearch/order.json',
       'kit/manifest.json',
     ],
+  );
+  assert.deepEqual(
+    storage.versions[0].history.map((file) => file.path),
+    ['kit/changelogs/objects/types/Version20261216000000_create_type_role.sql'],
+    'changeset комплекта — в истории наката, в файлах Версии модели их нет',
   );
 });
 

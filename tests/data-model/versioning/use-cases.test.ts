@@ -133,7 +133,7 @@ test('открытие новой модели: пустой рабочий ка
   });
 });
 
-test('открытие изменённой модели: модуль базовой версии скачан в корень', async () => {
+test('открытие поверх Версии модели раскладки 2: changeset из истории, Index JSON из области версии — в base/kit/', async () => {
   const { reader, open, workingCopies } = setup();
   reader.latest = { version: 3, manifestSha256: 'a'.repeat(64) };
   reader.versionFiles.set(
@@ -143,12 +143,16 @@ test('открытие изменённой модели: модуль базо�
       { path: 'model/proto/kwork/model.proto', bytes: new TextEncoder().encode('p') },
     ],
   );
+  // Заглушка порта чтения возвращает файлы по путям манифеста: раскладку 2
+  // порт разрешает сам — changeset приходят ключами истории, Index JSON
+  // и дополнения mapping — ключами области Версии модели.
   reader.versionFiles.set(
     'kwork/3/kit',
     [
       { path: 'kit/changelogs/root-changelog.xml', bytes: new TextEncoder().encode('<root/>') },
       { path: 'kit/changelogs/objects/types/Version20261210000000_create_type_role.sql', bytes: new TextEncoder().encode('-- sql') },
       { path: 'kit/opensearch/order.json', bytes: new TextEncoder().encode('{}') },
+      { path: 'kit/opensearch-mapping/order.json', bytes: new TextEncoder().encode('{"дополнение":1}') },
       { path: 'kit/liquibase_libs/postgresql.jar', bytes: new TextEncoder().encode('jar') },
       { path: 'kit/README.md', bytes: new TextEncoder().encode('readme') },
       { path: 'kit/apply.sh', bytes: new TextEncoder().encode('#!/bin/bash') },
@@ -177,8 +181,48 @@ test('открытие изменённой модели: модуль базо�
       'base/kit/changelogs/root-changelog.xml',
       'base/kit/changelogs/objects/types/Version20261210000000_create_type_role.sql',
       'base/kit/opensearch/order.json',
+      'base/kit/opensearch-mapping/order.json',
     ],
-    'комплект базовой Версии модели — в base/kit/ без драйвера, инструкции, сценария и манифеста',
+    'в base/kit/ — changeset истории, Index JSON и дополнения mapping, без драйвера, инструкции, сценария и манифеста комплекта',
+  );
+});
+
+test('открытие поверх Версии модели прежней раскладки: base/kit/ как прежде', async () => {
+  const { reader, open, workingCopies } = setup();
+  reader.latest = { version: 2, manifestSha256: 'a'.repeat(64) };
+  reader.versionFiles.set(
+    'kwork/2/model',
+    [
+      { path: 'model/buf.yaml', bytes: new TextEncoder().encode('b') },
+      { path: 'model/proto/kwork/model.proto', bytes: new TextEncoder().encode('p') },
+    ],
+  );
+  reader.versionFiles.set(
+    'kwork/2/kit',
+    [
+      { path: 'kit/changelogs/root-changelog.xml', bytes: new TextEncoder().encode('<root/>') },
+      { path: 'kit/changelogs/objects/types/Version20261210000000_create_type_role.sql', bytes: new TextEncoder().encode('-- sql') },
+      { path: 'kit/opensearch/order.json', bytes: new TextEncoder().encode('{}') },
+      { path: 'kit/liquibase_libs/postgresql.jar', bytes: new TextEncoder().encode('jar') },
+      { path: 'kit/README.md', bytes: new TextEncoder().encode('readme') },
+      { path: 'kit/apply.sh', bytes: new TextEncoder().encode('#!/bin/bash') },
+      { path: 'kit/manifest.json', bytes: new TextEncoder().encode('{}') },
+    ],
+  );
+
+  const output = await open.execute({ model: 'kwork' });
+  assert.ok(output.status === 'opened');
+  if (output.status !== 'opened') return;
+  assert.equal(output.kind, 'changed');
+  assert.equal(output.baseVersion, 2);
+  assert.deepEqual(
+    workingCopies.written[1].files.map((file) => file.path),
+    [
+      'base/kit/changelogs/root-changelog.xml',
+      'base/kit/changelogs/objects/types/Version20261210000000_create_type_role.sql',
+      'base/kit/opensearch/order.json',
+    ],
+    'комплект прежней раскладки собирается по манифесту тем же составом',
   );
 });
 

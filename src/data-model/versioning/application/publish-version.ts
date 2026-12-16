@@ -79,9 +79,11 @@ export class PublishVersionUseCase {
       };
     }
 
-    // Комплект Данных наката — сборкой «Наката» в память, в kit/ версии;
-    // изменённое Изменение модели собирает накопительный комплект: базовый
-    // комплект из base/kit/ переходит в него на прежних путях.
+    // Комплект Данных наката — сборкой «Наката» в память; изменённое
+    // Изменение модели собирает накопительный комплект: базовый комплект
+    // из base/kit/ переходит в него на прежних путях. Комплект раскладывается
+    // по местам: changeset — kit/changelogs/objects/** — в историю наката,
+    // прочее — в файлы Версии модели.
     const kitExport = this.deps.kitExport(input.workDir);
     const kitOutput = await kitExport.assemble({
       origin: versionRoot,
@@ -91,12 +93,14 @@ export class PublishVersionUseCase {
       return { status: 'refused', reason: `Данные наката неполны: нет ${kitOutput.missing}` };
     }
 
+    const kitFiles = kitExport.files().map((file) => ({ path: `kit/${file.path}`, bytes: file.bytes }));
     const published = await this.deps.storage.publishVersion({
       model: record.model,
       version,
+      history: kitFiles.filter((file) => file.path.startsWith('kit/changelogs/objects/')),
       files: [
         ...moduleFiles.map((file) => ({ path: `model/${file.path}`, bytes: file.bytes })),
-        ...kitExport.files().map((file) => ({ path: `kit/${file.path}`, bytes: file.bytes })),
+        ...kitFiles.filter((file) => !file.path.startsWith('kit/changelogs/objects/')),
       ],
     });
     await this.deps.workingCopies.markPublished(input.workDir, version, published.manifestSha256);

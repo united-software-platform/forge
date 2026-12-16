@@ -68,10 +68,12 @@ export class OpenChangeUseCase {
       baseFiles.map((file) => ({ path: file.path.slice('model/'.length), bytes: file.bytes })),
     );
 
-    // Комплект базовой Версии модели — в base/kit/: changeset, Index JSON
-    // и дополнения mapping; драйвер, инструкция, сценарий и манифест не
-    // нужны — вывод читает сгенерированное, сборка копирует файлы, Накат
-    // применяет changelog и индексы.
+    // Комплект базовой Версии модели — в base/kit/: записи манифеста с путями
+    // kit/changelogs/, kit/opensearch/ и kit/opensearch-mapping/ читаются
+    // по ключам — changeset из истории наката, Index JSON и дополнения
+    // mapping из области Версии модели; драйвер, инструкция, сценарий
+    // и манифест не нужны — вывод читает сгенерированное, сборка копирует
+    // файлы, Накат применяет changelog и индексы.
     const baseKitFiles = await this.deps.reader.readVersionFiles(model.value, latest.version, 'kit');
     if (baseKitFiles === null) {
       return {

@@ -1,21 +1,28 @@
 // Доказательство «рабочая» операции «Версионирование»: на MinIO окружения
 // подготавливается бакет, открывается Изменение модели, командами
 // формирования строится учебная модель, выводятся Данные наката, черновик
-// записывается в S3, публикация создаёт Версию модели 1 с комплектом,
-// скачанные по манифесту файлы равны рабочему каталогу, повторное открытие
-// получает Версию модели 1 как базовую, созданное убирается — и рабочий
-// каталог, и объекты учебной модели в S3. При недоступном MinIO проверка
-// завершается ошибкой с именем службы.
+// записывается в S3, публикация создаёт Версию модели 1 в раскладке с
+// историей — манифест с ключами, комплект по манифесту равен рабочему
+// каталогу и экспорту; повторное открытие получает Версию модели 1 как
+// базовую — changeset истории и упаковку области версии; Версия модели 2
+// изменённого черновика держит в истории по одному экземпляру changeset
+// каждой Версии модели, комплект по манифесту равен экспорту с --base-kit;
+// Версия модели прежней раскладки записывается проверкой прямо в прежнем
+// виде и читается открытием; созданное убирается — и рабочие каталоги,
+// и объекты учебных моделей в S3, включая историю наката changelog/.
+// При недоступном MinIO проверка завершается ошибкой с именем службы.
 
 import { spawn } from 'node:child_process';
 import { readFile, readdir, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
 import { EnvironmentError } from '../../../src/data-model/shared/index.ts';
 import { S3Client } from '../../../src/data-model/versioning/infrastructure/s3-client.ts';
 import { readS3Environment } from '../../../src/data-model/versioning/infrastructure/s3-environment.ts';
 
 const forgeRoot = resolve(import.meta.dirname, '../../..');const CLI = 'src/data-model/versioning/cli.ts';
 const MODEL = 'forge-working-check';
+const FORMER_MODEL = 'forge-working-check-former';
 
 function fail(message: string): never {
   console.error(message);
@@ -58,6 +65,42 @@ interface PublishOutput {
   readonly model: string;
   readonly version: number;
   readonly reference: { readonly model: string; readonly version: number; readonly sha256: string };
+}
+
+interface ManifestEntry {
+  readonly path: string;
+  readonly key?: string;
+  readonly sha256: string;
+  readonly size: number;
+}
+
+interface VersionManifestJson {
+  readonly layout?: number;
+  readonly files: readonly ManifestEntry[];
+}
+
+interface ExportDocument {
+  readonly files: readonly { readonly path: string; readonly sha256: string }[];
+}
+
+function sha256(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+function encode(text: string): Uint8Array {
+  return new TextEncoder().encode(text);
+}
+
+/** Сверка комплекта по манифесту с экспортом комплекта рабочего каталога:
+ *  перечень экспорта входит в манифест с путями комплекта. README.md
+ *  и manifest.json комплекта несут происхождение — путь публикации
+ *  или каталог экспорта, — поэтому сверяются перечни, а не суммы. */
+function checkKitAgainstExport(manifest: VersionManifestJson, exported: ExportDocument, version: number, label: string): void {
+  for (const file of exported.files) {
+    if (!manifest.files.some((item) => item.path === `kit/${file.path}`)) {
+      fail(`файл экспорта не попал в комплект Версии модели ${version}${label}: ${file.path}`);
+    }
+  }
 }
 
 async function main(): Promise<void> {
@@ -110,14 +153,14 @@ async function main(): Promise<void> {
       fail(`первой ожидалась Версия модели 1, получена ${publishOutput.version}`);
     }
 
-    // 4. Скачанное по манифесту равно рабочему каталогу: манифест сверён
-    //    со ссылкой, каждый файл — с манифестом, model/ — с каталогом.
+    // 4. Скачанное по манифесту равно рабочему каталогу и экспорту:
+    //    манифест сверён со ссылкой, каждый файл — по ключу с суммой
+    //    манифеста, model/ — с каталогом, changeset — из истории наката.
     const latestBytes = await s3.getObject(`models/${MODEL}/latest.json`);
     if (latestBytes === null) {
       fail('latest.json не найден после публикации');
     }
     const latest = JSON.parse(new TextDecoder().decode(latestBytes)) as { version: number; manifestSha256: string };
-    const { createHash } = await import('node:crypto');
     if (latest.manifestSha256 !== publishOutput.reference.sha256) {
       fail('сумма манифеста из latest.json разошлась со ссылкой публикации');
     }
@@ -125,52 +168,77 @@ async function main(): Promise<void> {
     if (manifestBytes === null) {
       fail('манифест версии не найден после публикации');
     }
-    const manifestSha = createHash('sha256').update(manifestBytes).digest('hex');
-    if (manifestSha !== latest.manifestSha256) {
+    if (sha256(manifestBytes) !== latest.manifestSha256) {
       fail('манифест версии не сходится с суммой из latest.json');
     }
-    const manifest = JSON.parse(new TextDecoder().decode(manifestBytes)) as {
-      readonly files: readonly { readonly path: string; readonly sha256: string; readonly size: number }[];
-    };
+    const manifest = JSON.parse(new TextDecoder().decode(manifestBytes)) as VersionManifestJson;
+    if (manifest.layout !== 2) {
+      fail(`манифест Версии модели 1 не называет раскладку 2: ${String(manifest.layout)}`);
+    }
     if (manifest.files.length === 0) {
       fail('манифест версии пуст');
     }
+    const v1Files = new Map<string, Uint8Array>();
     for (const entry of manifest.files) {
-      const bytes = await s3.getObject(`models/${MODEL}/versions/1/${entry.path}`);
-      if (bytes === null || createHash('sha256').update(bytes).digest('hex') !== entry.sha256) {
+      if (typeof entry.key !== 'string' || entry.key === '') {
+        fail(`запись манифеста раскладки 2 без ключа: ${entry.path}`);
+      }
+      const bytes = await s3.getObject(`models/${MODEL}/${entry.key}`);
+      if (bytes === null || sha256(bytes) !== entry.sha256) {
         fail(`файл версии не сходится с манифестом: ${entry.path}`);
       }
+      v1Files.set(entry.path, bytes);
       if (entry.path.startsWith('model/')) {
         const onDisk = await readFile(join(workAbs, entry.path.slice('model/'.length)));
         if (!onDisk.equals(bytes)) {
           fail(`файл model/ версии отличается от рабочего каталога: ${entry.path}`);
         }
       }
+      if (entry.path.startsWith('kit/changelogs/objects/') && !entry.key.startsWith('changelog/objects/')) {
+        fail(`changeset не в истории наката: ${entry.path} → ${entry.key}`);
+      }
+      if (!entry.path.startsWith('kit/changelogs/objects/') && entry.key.startsWith('changelog/')) {
+        fail(`файл вне changeset попал в историю наката: ${entry.path} → ${entry.key}`);
+      }
     }
-    const kitChangelog = manifest.files.find((entry) => entry.path === 'kit/changelogs/root-changelog.xml');
-    if (kitChangelog === undefined) {
+    const csEntry = manifest.files.find((entry) => entry.path.startsWith('kit/changelogs/objects/'));
+    if (csEntry === undefined) {
+      fail('в Версии модели 1 нет changeset — история наката не создана');
+    }
+    if (!manifest.files.some((entry) => entry.path === 'kit/changelogs/root-changelog.xml')) {
       fail('в Версии модели нет комплекта Данных наката — корневого changelog');
     }
+    const export1Run = await run('src/data-model/apply/cli.ts', [workAbs, 'export', '--stdout']);
+    if (export1Run.code !== 0) {
+      fail(`экспорт комплекта дал код ${export1Run.code}: ${export1Run.stderr}`);
+    }
+    checkKitAgainstExport(manifest, JSON.parse(export1Run.stdout) as ExportDocument, 1, '');
 
     // 5. Повторное открытие — изменённое, с базовой Версией модели 1,
-    //    модуль равен опубликованному, комплект базовой Версии — в base/kit/.
+    //    модуль равен опубликованному, комплект базовой Версии — в base/kit/:
+    //    changeset из истории, упаковка из области версии.
     const reopened = await versioning(['open', '--model', MODEL]);
     const reopenOutput = JSON.parse(reopened.stdout) as OpenOutput;
     if (reopenOutput.kind !== 'changed' || reopenOutput.baseVersion !== 1) {
       fail(`повторное открытие вернуло неожиданный результат: ${reopened.stdout}`);
     }
     const reopenedBufYaml = await readFile(join(forgeRoot, reopenOutput.workDir, 'buf.yaml'));
-    const storedBufYaml = await s3.getObject(`models/${MODEL}/versions/1/model/buf.yaml`);
-    if (storedBufYaml === null || !reopenedBufYaml.equals(storedBufYaml)) {
+    const storedBufYaml = v1Files.get('model/buf.yaml');
+    if (storedBufYaml === undefined || !reopenedBufYaml.equals(storedBufYaml)) {
       fail('модуль базовой версии не скачан в новый рабочий каталог');
     }
     if (reopenOutput.baseKitDir === undefined) {
       fail(`открытие изменённого не назвало путь комплекта базовой Версии модели: ${reopened.stdout}`);
     }
     const baseKitChangelog = await readFile(join(forgeRoot, reopenOutput.baseKitDir, 'changelogs', 'root-changelog.xml'));
-    const storedKitChangelog = await s3.getObject(`models/${MODEL}/versions/1/kit/changelogs/root-changelog.xml`);
-    if (storedKitChangelog === null || !baseKitChangelog.equals(storedKitChangelog)) {
+    const storedKitChangelog = v1Files.get('kit/changelogs/root-changelog.xml');
+    if (storedKitChangelog === undefined || !baseKitChangelog.equals(storedKitChangelog)) {
       fail('комплект базовой Версии модели не скачан в base/kit/');
+    }
+    const baseKitChangeset = await readFile(join(forgeRoot, reopenOutput.baseKitDir, csEntry.path.slice('kit/'.length)));
+    const storedChangeset = v1Files.get(csEntry.path);
+    if (storedChangeset === undefined || !baseKitChangeset.equals(storedChangeset)) {
+      fail('changeset истории наката не скачан в base/kit/');
     }
     const baseKitDriver = await readdir(join(forgeRoot, reopenOutput.baseKitDir, 'liquibase_libs')).then(() => true, () => false);
     if (baseKitDriver) {
@@ -215,21 +283,30 @@ async function main(): Promise<void> {
     }
 
     // 7. Комплект Версии 2 накопительный: changeset Версии 1 на прежних
-    //    путях с теми же байтами, дополнения рядом; равен экспорту
+    //    путях с теми же байтами, дополнения рядом; в истории — по одному
+    //    экземпляру changeset каждой Версии модели; равен экспорту
     //    с --base-kit.
     const manifest2Bytes = await s3.getObject(`models/${MODEL}/versions/2/manifest.json`);
     if (manifest2Bytes === null) {
       fail('манифест версии 2 не найден');
     }
-    const manifest2 = JSON.parse(new TextDecoder().decode(manifest2Bytes)) as {
-      readonly files: readonly { readonly path: string; readonly sha256: string }[];
-    };
+    const manifest2 = JSON.parse(new TextDecoder().decode(manifest2Bytes)) as VersionManifestJson;
+    if (manifest2.layout !== 2) {
+      fail(`манифест Версии модели 2 не называет раскладку 2: ${String(manifest2.layout)}`);
+    }
     for (const entry of manifest.files) {
-      if (!entry.path.startsWith('kit/changelogs/')) continue;
+      if (!entry.path.startsWith('kit/changelogs/objects/')) continue;
       const inV2 = manifest2.files.find((item) => item.path === entry.path);
       if (inV2 === undefined || inV2.sha256 !== entry.sha256) {
         fail(`changeset Версии 1 не перешёл в комплект Версии 2 на прежнем пути: ${entry.path}`);
       }
+      if (inV2.key !== entry.key) {
+        fail(`ключ changeset Версии 2 разошёлся с Версией 1 — история перестала быть общей: ${entry.path}`);
+      }
+    }
+    const v2ChangesetPaths = manifest2.files.filter((entry) => entry.path.startsWith('kit/changelogs/objects/')).map((entry) => entry.path);
+    if (new Set(v2ChangesetPaths).size !== v2ChangesetPaths.length) {
+      fail('в манифесте Версии модели 2 changeset перечислены по два раза — история продублирована');
     }
     if (!manifest2.files.some((entry) => entry.path.startsWith('kit/changelogs/objects/types/') && entry.path.includes('add_value_order_status_refunded'))) {
       fail('в комплекте Версии 2 нет changeset дополнения значения перечисления');
@@ -238,8 +315,11 @@ async function main(): Promise<void> {
       fail('в комплекте Версии 2 нет дополнений mapping');
     }
     for (const entry of manifest2.files) {
-      const bytes = await s3.getObject(`models/${MODEL}/versions/2/${entry.path}`);
-      if (bytes === null || createHash('sha256').update(bytes).digest('hex') !== entry.sha256) {
+      if (typeof entry.key !== 'string' || entry.key === '') {
+        fail(`запись манифеста раскладки 2 без ключа: ${entry.path}`);
+      }
+      const bytes = await s3.getObject(`models/${MODEL}/${entry.key}`);
+      if (bytes === null || sha256(bytes) !== entry.sha256) {
         fail(`файл версии 2 не сходится с манифестом: ${entry.path}`);
       }
     }
@@ -253,15 +333,7 @@ async function main(): Promise<void> {
     if (exportRun.code !== 0) {
       fail(`экспорт с базовым комплектом дал код ${exportRun.code}: ${exportRun.stderr}`);
     }
-    const exportDocument = JSON.parse(exportRun.stdout) as {
-      readonly files: readonly { readonly path: string; readonly sha256: string }[];
-    };
-    for (const exported of exportDocument.files) {
-      const inV2 = manifest2.files.find((item) => item.path === `kit/${exported.path}`);
-      if (inV2 === undefined) {
-        fail(`файл экспорта не попал в комплект Версии 2: ${exported.path}`);
-      }
-    }
+    checkKitAgainstExport(manifest2, JSON.parse(exportRun.stdout) as ExportDocument, 2, '');
 
     // 8. Публикация против устаревшей базовой версии отказывает: третье
     //    открытие имеет базовую версию 2; подменяем запись на версию 1 —
@@ -289,13 +361,51 @@ async function main(): Promise<void> {
     await versioning(['clean', '--work', reopenOutput.workDir]);
     await versioning(['clean', '--work', workDir]);
 
-    // 9. Уборка S3: учебная модель удаляется целиком по известным ключам.
+    // 9. Версия модели прежней раскладки: записывается проверкой прямо
+    //    в прежнем виде — комплект целиком в области версии, манифест без
+    //    поля раскладки — и читается открытием.
+    const formerManifest = {
+      model: FORMER_MODEL,
+      version: 1,
+      files: manifest.files.map((entry) => ({ path: entry.path, sha256: entry.sha256, size: entry.size })),
+    };
+    const formerManifestBytes = encode(`${JSON.stringify(formerManifest, null, 2)}\n`);
+    await s3.putObject(`models/${FORMER_MODEL}/versions/1/manifest.json`, formerManifestBytes);
+    for (const [path, bytes] of v1Files) {
+      await s3.putObject(`models/${FORMER_MODEL}/versions/1/${path}`, bytes);
+    }
+    await s3.putObject(
+      `models/${FORMER_MODEL}/latest.json`,
+      encode(`${JSON.stringify({ version: 1, manifestSha256: sha256(formerManifestBytes) })}\n`),
+    );
+
+    const formerOpened = await versioning(['open', '--model', FORMER_MODEL]);
+    const formerOutput = JSON.parse(formerOpened.stdout) as OpenOutput;
+    if (formerOutput.kind !== 'changed' || formerOutput.baseVersion !== 1 || formerOutput.baseKitDir === undefined) {
+      fail(`открытие Версии модели прежней раскладки вернуло неожиданный результат: ${formerOpened.stdout}`);
+    }
+    const formerBufYaml = await readFile(join(forgeRoot, formerOutput.workDir, 'buf.yaml'));
+    if (!formerBufYaml.equals(v1Files.get('model/buf.yaml') ?? new Uint8Array())) {
+      fail('модуль Версии модели прежней раскладки не скачан в рабочий каталог');
+    }
+    const formerChangeset = await readFile(join(forgeRoot, formerOutput.baseKitDir, csEntry.path.slice('kit/'.length)));
+    if (!formerChangeset.equals(v1Files.get(csEntry.path) ?? new Uint8Array())) {
+      fail('комплект Версии модели прежней раскладки не собран в base/kit/');
+    }
+    await versioning(['clean', '--work', formerOutput.workDir]);
+
+    // 10. Уборка S3: учебные модели удаляются целиком по известным ключам —
+    //     файлы по ключам манифестов, включая историю наката changelog/.
     createdObjects.push(`models/${MODEL}/latest.json`, `models/${MODEL}/versions/1/manifest.json`, `models/${MODEL}/versions/2/manifest.json`);
     for (const entry of manifest.files) {
-      createdObjects.push(`models/${MODEL}/versions/1/${entry.path}`);
+      createdObjects.push(`models/${MODEL}/${entry.key}`);
     }
     for (const entry of manifest2.files) {
-      createdObjects.push(`models/${MODEL}/versions/2/${entry.path}`);
+      createdObjects.push(`models/${MODEL}/${entry.key}`);
+    }
+    createdObjects.push(`models/${FORMER_MODEL}/latest.json`, `models/${FORMER_MODEL}/versions/1/manifest.json`);
+    for (const path of v1Files.keys()) {
+      createdObjects.push(`models/${FORMER_MODEL}/versions/1/${path}`);
     }
     for (const changeId of [openOutput.changeId, reopenOutput.changeId, thirdOutput.changeId]) {
       createdObjects.push(`models/${MODEL}/changes/${changeId}/files.json`);
@@ -324,7 +434,7 @@ async function main(): Promise<void> {
   }
 
   console.log(
-    'Проверка «рабочая» Версионирования пройдена: бакет подготовлен, учебная модель сформирована командами, черновик записан в S3, Версия модели 1 опубликована с комплектом, скачанное по манифесту равно рабочему каталогу, повторное открытие получило версию 1 как базовую с комплектом в base/kit/, Версия модели 2 опубликована накопительным комплектом — changeset Версии 1 на прежних путях, дополнения рядом, комплект равен экспорту с --base-kit, публикация против устаревшей базовой версии отказала, созданное удалено.',
+    'Проверка «рабочая» Версионирования пройдена: бакет подготовлен, учебная модель сформирована командами, черновик записан в S3, Версия модели 1 опубликована в раскладке с историей — манифест с ключами, комплект по манифесту равен рабочему каталогу и экспорту; повторное открытие получило версию 1 как базовую — changeset истории наката и упаковку области версии в base/kit/; Версия модели 2 опубликована накопительным комплектом — в истории по одному экземпляру changeset каждой Версии модели, комплект равен экспорту с --base-kit; публикация против устаревшей базовой версии отказала; Версия модели прежней раскладки записана прямо и прочитана открытием; созданное удалено, включая историю наката changelog/.',
   );
 }
 
