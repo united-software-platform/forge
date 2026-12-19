@@ -20,8 +20,8 @@ import {
   isSnakeCase,
   isUpperSnakeCase,
 } from './names.ts';
+import type { ModuleNamespace } from './names.ts';
 
-const MODEL_FILE = 'model.proto';
 const SCALARS = new Set(['string', 'int32', 'int64', 'float', 'double', 'bool', 'bytes']);
 
 export interface AddEntityPlan {
@@ -89,6 +89,7 @@ export function planAddEntity(
   _model: DomainModel,
   source: ModelSource,
   entityName: string,
+  namespace: ModuleNamespace,
 ): PlanResult<AddEntityPlan> {
   const violations: string[] = [];
   checkTopLevelName(violations, entityName, 'Сущности');
@@ -102,7 +103,7 @@ export function planAddEntity(
     violations.push(`сообщение-идентификатор ${entityName}Id уже есть в черновике, а Сущности ${entityName} нет`);
   }
 
-  const target = modelFileTarget(source);
+  const target = modelFileTarget(source, namespace);
   if ('violations' in target) return { violations: [...violations, ...target.violations] };
   if (violations.length > 0) return { violations };
   return { plan: { kind: 'add-entity', ...target, entityName } };
@@ -156,6 +157,7 @@ export function planAddEnum(
   source: ModelSource,
   enumName: string,
   rawValues: readonly string[],
+  namespace: ModuleNamespace,
 ): PlanResult<AddEnumPlan> {
   const violations: string[] = [];
   checkTopLevelName(violations, enumName, 'перечисления');
@@ -184,7 +186,7 @@ export function planAddEnum(
     seen.add(rawValue);
   }
 
-  const target = modelFileTarget(source);
+  const target = modelFileTarget(source, namespace);
   if ('violations' in target) return { violations: [...violations, ...target.violations] };
   if (violations.length > 0) return { violations };
 
@@ -336,31 +338,37 @@ function checkSamePackage(
 }
 
 /**
- * model.proto каталога пакета: существующий файл модуля либо создаваемый
- * с единственным пакетом модуля. Каталог совпадает с пакетом — правило
- * PACKAGE_DIRECTORY_MATCH набора MINIMAL закреплённого buf (решение 22 ADR).
+ * Файл модели каталога пакета модуля: существующий по адресу пространства
+ * имён записи либо создаваемый с единственным пакетом модуля. Каталог
+ * совпадает с пакетом — правило PACKAGE_DIRECTORY_MATCH набора MINIMAL
+ * закреплённого buf (решение 22 ADR); файлы модуля с иным пакетом файл
+ * модели не принимают.
  */
-function modelFileTarget(source: ModelSource): ModelFileTarget {
-  const existing = source.files.find(
-    (file) => file.name === MODEL_FILE || file.name.endsWith(`/${MODEL_FILE}`),
-  );
-  if (existing !== undefined) {
-    return { file: `proto/${existing.name}`, createFile: false };
+function modelFileTarget(source: ModelSource, namespace: ModuleNamespace): ModelFileTarget {
+  const moduleFile = namespace.modelFilePath.slice('proto/'.length);
+  if (source.files.some((file) => file.name === moduleFile)) {
+    return { file: namespace.modelFilePath, createFile: false };
   }
   const packages = new Set(
     source.files.map((file) => file.package).filter((pkg) => pkg !== ''),
   );
   if (packages.size === 1) {
     const packageName = [...packages][0];
-    const segments = packageName.split('.').join('/');
-    return { file: `proto/${segments}/${MODEL_FILE}`, createFile: true, packageName };
+    if (packageName !== namespace.packageName) {
+      return {
+        violations: [
+          `файлы модуля объявляют пакет ${packageName}, а пространство имён записи — ${namespace.packageName}: файл модели создаётся только в пространстве имён записи`,
+        ],
+      };
+    }
+    return { file: namespace.modelFilePath, createFile: true, packageName };
   }
   if (packages.size === 0) {
     return {
-      violations: ['в модуле нет объявленного пакета — model.proto не создаётся; подготовьте модуль командой init или объявите пакет'],
+      violations: ['в модуле нет объявленного пакета — файл модели не создаётся; подготовьте модуль командой init'],
     };
   }
   return {
-    violations: [`в модуле несколько пакетов (${[...packages].sort().join(', ')}) — model.proto не создаётся`],
+    violations: [`в модуле несколько пакетов (${[...packages].sort().join(', ')}) — файл модели не создаётся`],
   };
 }

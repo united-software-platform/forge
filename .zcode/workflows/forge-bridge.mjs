@@ -403,7 +403,8 @@ function ancestorDirs(path) {
 }
 
 /** Ссылка на Версию модели из аргументов доставки: модель, номер и сумма
- *  манифеста версии; прав доступа ссылка не несёт. */
+ *  манифеста версии; ссылка Версий модели раскладки 3 называет и проект.
+ *  Прав доступа ссылка не несёт. */
 function referenceOf(input) {
   const reference = input?.reference;
   if (
@@ -414,7 +415,10 @@ function referenceOf(input) {
     typeof reference.sha256 !== 'string' ||
     !/^[0-9a-f]{64}$/.test(reference.sha256)
   ) {
-    throw new Error(`аргументы доставки — JSON-объект с reference ({model, version, sha256}) и destination\n${USAGE}`);
+    throw new Error(`аргументы доставки — JSON-объект с reference ({project, model, version, sha256}) и destination\n${USAGE}`);
+  }
+  if (reference.project !== undefined && !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(reference.project)) {
+    throw new Error(`аргументы доставки — JSON-объект с reference ({project, model, version, sha256}) и destination\n${USAGE}`);
   }
   return reference;
 }
@@ -461,10 +465,12 @@ function acceptManifest(manifest, downloaded) {
   return accepted;
 }
 
-/** Полнота набора: модуль модели — buf.yaml и model.proto в дереве proto/
- *  каталога model/; комплект — корневой changelog, Index JSON, драйвер,
- *  манифест, инструкция и сценарий наката в kit/. */
-function completenessProblems(files) {
+/** Полнота набора: модуль модели — buf.yaml и файл модели в дереве proto/
+ *  каталога model/; раскладка 3 требует файл по адресу пространства имён
+ *  ссылки — proto/<проект>/<модель>/v1/<модель>.proto, прежние раскладки —
+ *  файл с именем model.proto в дереве proto/; комплект — корневой changelog,
+ *  Index JSON, драйвер, манифест, инструкция и сценарий наката в kit/. */
+function completenessProblems(files, namespaceFile) {
   const paths = new Set(files.map((file) => file.path));
   const problems = [];
   for (const required of MODEL_ROOT_FILES) {
@@ -472,7 +478,11 @@ function completenessProblems(files) {
       problems.push(`модель: нет ${required}`);
     }
   }
-  if (![...paths].some((path) => path.startsWith(`${MODEL_DIR}/proto/`) && path.split('/').pop() === 'model.proto')) {
+  if (namespaceFile !== null) {
+    if (!paths.has(`${MODEL_DIR}/${namespaceFile}`)) {
+      problems.push(`модель: нет ${namespaceFile}`);
+    }
+  } else if (![...paths].some((path) => path.startsWith(`${MODEL_DIR}/proto/`) && path.split('/').pop() === 'model.proto')) {
     problems.push('модель: нет proto/**/model.proto');
   }
   for (const required of KIT_REQUIRED_FILES) {
@@ -766,12 +776,22 @@ async function runDeliver(rest) {
   const destination = destinationOf(input.destination);
 
   const s3 = readS3Environment();
-  const versionRoot = `models/${reference.model}/versions/${reference.version}`;
+  // Ссылка с проектом — Версия модели раскладки 3: манифест в model/<номер>/
+  // адреса models/<проект>/<модель>/, ключи записей — от корня бакета.
+  // Ссылка без проекта — прежние раскладки: манифест в versions/<номер>/.
+  const layout3 = reference.project !== undefined;
+  const versionRoot = layout3
+    ? `models/${reference.project}/${reference.model}/model/${reference.version}`
+    : `models/${reference.model}/versions/${reference.version}`;
 
   // Манифест версии замыкает публикацию: его сумма — в ссылке.
   const manifestBytes = await s3GetObject(s3, `${versionRoot}/manifest.json`);
   if (manifestBytes === null) {
-    throw new Rejected(`Версия модели ${reference.model}/${reference.version} не опубликована: манифеста версии нет`);
+    throw new Rejected(
+      layout3
+        ? `Версия модели ${reference.project}/${reference.model}/${reference.version} не опубликована: манифеста версии нет`
+        : `Версия модели ${reference.model}/${reference.version} не опубликована: манифеста версии нет`,
+    );
   }
   if (sha256Hex(manifestBytes) !== reference.sha256) {
     throw new Rejected('сумма манифеста версии разошлась со ссылкой');
@@ -785,18 +805,36 @@ async function runDeliver(rest) {
   if (manifest?.model !== reference.model || manifest?.version !== reference.version) {
     throw new Rejected('манифест версии называет другую модель или номер');
   }
+  if (layout3 && manifest?.project !== reference.project) {
+    throw new Rejected('манифест версии называет другой проект');
+  }
 
-  // Раскладка манифеста: 2 — каждый файл читается по своему ключу в области
-  // модели; поля нет — прежняя раскладка, ключ из номера версии и пути.
-  // Иная раскладка — отказ до записи: мост её не знает, обновите Рабочий
-  // процесс скриптом установки.
+  // Раскладка манифеста: 3 — ключи записей от корня бакета, файл модели —
+  // по адресу пространства имён; 2 — ключи в области модели; поля нет —
+  // прежняя раскладка, ключ из номера версии и пути. Раскладка не согласуется
+  // со ссылкой или неизвестна мосту — отказ до записи.
   const layout = manifest?.layout;
-  if (layout !== undefined && layout !== 2) {
+  if (layout3 && layout !== 3) {
+    throw new Rejected(
+      `ссылка называет проект, а манифест версии — прежнюю раскладку${layout === 2 ? ' 2' : ''}; проверьте ссылку на Версию модели`,
+    );
+  }
+  if (!layout3 && layout === 3) {
+    throw new Rejected(
+      'ссылка не называет проект, а манифест версии называет раскладку 3: ссылка новых Версий модели называет проект; обновите Рабочий процесс скриптом установки из README forge',
+    );
+  }
+  if (layout !== undefined && layout !== 2 && layout !== 3) {
     throw new Rejected(
       `манифест версии называет раскладку ${layout} — мост её не поддерживает; обновите Рабочий процесс скриптом установки из README forge`,
     );
   }
   const modelArea = `models/${reference.model}`;
+  const underscore = (value) => value.replace(/-/g, '_');
+  const namespaceFile =
+    layout === 3
+      ? `proto/${underscore(reference.project)}/${underscore(reference.model)}/v1/${underscore(reference.model)}.proto`
+      : null;
 
   // Скачивание по перечню манифеста; приёмка — суммы и размеры.
   const downloaded = new Map();
@@ -804,17 +842,18 @@ async function runDeliver(rest) {
     if (!safeRelative(entry?.path)) {
       continue;
     }
-    const key = layout === 2 ? entry?.key : `versions/${reference.version}/${entry.path}`;
+    const key =
+      layout === 3 ? entry?.key : layout === 2 ? `${modelArea}/${entry?.key}` : `${modelArea}/versions/${reference.version}/${entry.path}`;
     if (!safeRelative(key)) {
       continue;
     }
-    const bytes = await s3GetObject(s3, `${modelArea}/${key}`);
+    const bytes = await s3GetObject(s3, key);
     if (bytes !== null) {
       downloaded.set(entry.path, bytes);
     }
   }
   const accepted = acceptManifest(manifest, downloaded);
-  reject(completenessProblems(accepted));
+  reject(completenessProblems(accepted, namespaceFile));
 
   const files = accepted.map((file) => ({
     ...file,

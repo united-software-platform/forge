@@ -29,11 +29,13 @@ args:
     description: "Каталог доставки в рабочем каталоге запуска — относительный путь
       без «..», не корень модуля buf и не рабочий каталог запуска: после принятия
       в нём появляются model/ (Модель данных) и kit/ (комплект Данных наката);
-      по умолчанию models/<model>."
-  package:
+      по умолчанию models/<project>/<model>."
+  project:
     type: string
-    description: Пакет proto для init новой модели; пусто — пакет выбирает Аналитик.
-    default: ""
+    description: "Имя проекта-потребителя в S3 — строчные латинские буквы, цифры
+      и дефисы: адрес модели models/<project>/<model>/; пространство имён модуля
+      модели выводится из него автоматически."
+    required: true
   database:
     type: string
     description: "Имя базы данных Проверочной базы данных в PostgreSQL:
@@ -233,7 +235,7 @@ function count(forms: [string, string, string], number: number): string {
 
 const originalIntent = argText("intent", "");
 const model = argText("model", "");
-const packageName = argText("package", "");
+const consumerProject = argText("project", "");
 const database = argText("database", "forge_verification");
 const indexPrefix = argText("index_prefix", "forge_verification_");
 const maxAttempts = argCount("max_attempts", 3);
@@ -243,7 +245,7 @@ const insecureTls = argFlag("insecure_tls");
 const destinationArg = argText("destination", "");
 const destinationSegments = destinationArg.split("/").filter((segment) => segment !== "" && segment !== ".");
 const destination =
-  destinationSegments.length > 0 ? destinationSegments.join("/") : `models/${model}`;
+  destinationSegments.length > 0 ? destinationSegments.join("/") : `models/${consumerProject}/${model}`;
 
 const BRIDGE = ".zcode/workflows/forge-bridge.mjs";
 
@@ -286,12 +288,12 @@ interface ProjectFile {
 }
 
 /** Рабочий каталог запуска — путь из ответа открытия; до открытия — пустой. */
-let project = "";
+let modelProject = "";
 
 /** Материал запуска инструментом чтения: черновик или Данные наката.
  *  Пустой перечень — материала нет: это результат, а не отказ. */
 async function readFiles(tool: "read_draft" | "read_apply_data"): Promise<ProjectFile[]> {
-  const run = await call(tool, { project });
+  const run = await call(tool, { project: modelProject });
   const payload = JSON.parse(run.stdout) as { files: ProjectFile[] };
   return payload.files;
 }
@@ -345,6 +347,7 @@ function parseOpened(stdout: string): OpenedChange | undefined {
 
 /** Ссылка на Версию модели — из ответа публикации: модель, номер и сумма манифеста. */
 interface VersionReference {
+  project: string;
   model: string;
   version: number;
   sha256: string;
@@ -364,10 +367,11 @@ function parsePublished(stdout: string): PublishedVersion | undefined {
     const payload = JSON.parse(stdout) as {
       status?: unknown;
       version?: unknown;
-      reference?: { model?: unknown; version?: unknown; sha256?: unknown };
+      reference?: { project?: unknown; model?: unknown; version?: unknown; sha256?: unknown };
     };
     const reference = payload.reference;
     if (
+      reference?.project !== consumerProject ||
       payload.status !== "published" ||
       typeof payload.version !== "number" ||
       payload.version < 1 ||
@@ -377,7 +381,10 @@ function parsePublished(stdout: string): PublishedVersion | undefined {
     ) {
       return undefined;
     }
-    return { version: payload.version, reference: { model: reference.model, version: reference.version, sha256: reference.sha256 } };
+    return {
+      version: payload.version,
+      reference: { project: reference.project, model: reference.model, version: reference.version, sha256: reference.sha256 },
+    };
   } catch {
     return undefined;
   }
@@ -467,6 +474,13 @@ if (originalIntent === "") {
 if (model === "") {
   setupProblems.push("не задано имя модели — передайте аргумент model: имя модели в S3.");
 }
+if (consumerProject === "") {
+  setupProblems.push("не задано имя проекта — передайте аргумент project: проект-потребитель в адресе S3 models/<project>/<model>.");
+} else if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(consumerProject)) {
+  setupProblems.push(
+    `имя проекта — один сегмент строчных латинских букв, цифр и дефисов — получено: ${consumerProject}`,
+  );
+}
 if (destinationArg.startsWith("/") || destinationSegments.includes("..")) {
   setupProblems.push(
     `каталог назначения должен быть относительным путём без «..» внутри рабочего каталога запуска — получено: ${destinationArg}`,
@@ -527,7 +541,6 @@ const ANALYST_ROLE =
 // вместе с ними. Кроме справочника — то, что по нему не видно: порядок вызовов, расшифровка
 // отказов и граница Инструмента. Вызовы примера проверены запуском через мост-файл
 // (изменение model-change-v2-bridge, задача 2.3).
-const examplePackage = packageName === "" ? "forge.example" : packageName;
 const FORMATION_TOOL_CONTRACT = [
   "КОНТРАКТ ИНСТРУМЕНТОВ ФОРМИРОВАНИЯ — полный: работай по нему.",
   "",
@@ -539,7 +552,9 @@ const FORMATION_TOOL_CONTRACT = [
     "Справки у инструментов нет.",
   "",
   "ПОРЯДОК — сначала то, на что ссылаются:",
-  "  1. model_init {project, package} — один раз, только пока в проекте нет ни buf.yaml, ни proto/; " +
+  "  1. model_init {project} — один раз, только пока в проекте нет ни buf.yaml, ни proto/; " +
+  "     пространство имён модуля выводится из записи рабочего каталога: файл модели — " +
+  "     proto/<проект>/<модель>/v1/<модель>.proto, пакет — <проект>.<модель>.v1; " +
     "несуществующий каталог создаст сам. Пакет — из задания; не задан — forge.<имя проекта>: сегменты латиницей через точку, без дефисов.",
   "  2. model_add_enum {project, enum, values} — по вызову на перечисление; значений не меньше одного.",
   "  3. model_add_entity {project, entity} — по вызову на Сущность. Идентификатор id Инструмент пишет сам.",
@@ -584,8 +599,8 @@ const FORMATION_TOOL_CONTRACT = [
   "ПРИМЕР — образец вызовов для другого Намерения; вызовы этого запуска — свои, по Намерению задания. " +
     "<проект> — каталог проекта из задания. Намерение примера: «Покупатель: имя, дата рождения, заметка. " +
     "Заказ: Покупатель, статус (новое, оплачено, отменено), заметка, время создания. Категория: родительская Категория».",
-  "  Новая модель начинается с model_init, пакет из задания:",
-  `  node ${BRIDGE} call model_init '{"project": "<проект>", "package": "${examplePackage}"}'`,
+  "  Новая модель начинается с model_init — пространство имён выводится из записи рабочего каталога:",
+  `  node ${BRIDGE} call model_init '{"project": "<проект>"}'`,
   "  далее:",
   `  node ${BRIDGE} call model_add_enum '{"project": "<проект>", "enum": "OrderStatus", "values": ["NEW", "PAID"]}'`,
   `  node ${BRIDGE} call model_add_entity '{"project": "<проект>", "entity": "Customer"}'`,
@@ -696,13 +711,12 @@ function formationAsk(rework: string): string {
     rework === ""
       ? "Это исходное формирование."
       : `Это доработка: черновик уже получен из Намерения, его меняют по причине ниже.\nПричина доработки:\n${rework}\nДорабатывай в пределах Намерения.`;
-  const packageLine = packageName === "" ? "" : `Если модуля в проекте ещё нет — пакет для init: ${packageName}.\n`;
   return (
     `Сформируй черновик Модели данных по Намерению инструментами формирования по MCP — по контракту из твоего задания.\n` +
-    `Каталог моделируемого проекта — путь от корня forge: ${project}\n` +
-    `${packageLine}${state}\n` +
+    `Каталог моделируемого проекта — путь от корня forge: ${modelProject}\n` +
+    `${state}\n` +
     `Намерение: ${intent}\n` +
-    `Ход работы: 1) посмотри текущий черновик инструментом чтения read_draft с аргументом project: ${project} — ` +
+    `Ход работы: 1) посмотри текущий черновик инструментом чтения read_draft с аргументом project: ${modelProject} — ` +
     `buf.yaml в ответе означает, что модуль создан, proto/**/model.proto — Сущности и перечисления; ` +
     `2) реши, какие Сущности, Атрибуты и перечисления выражают Намерение, и назови их английскими именами; ` +
     `3) выполни вызовы в порядке контракта, каждый проверяя по коду выхода; 4) заверши инструментом model_check.\n` +
@@ -768,7 +782,7 @@ try {
   }
 
   phase("Открыть Изменение модели");
-  const openRun = await call("model_versioning_open", { model });
+  const openRun = await call("model_versioning_open", { project: consumerProject, model });
   if (openRun.exitCode !== 0) {
     return await blockedReport(
       `Изменение модели не открыто — ${tail(openRun.stderr, 2000) === "" ? `код ${openRun.exitCode}` : tail(openRun.stderr, 2000)}`,
@@ -778,7 +792,7 @@ try {
   if (opened === undefined) {
     return await blockedReport(`открытие Изменения модели не назвало рабочий каталог — ${tail(openRun.stdout, 2000)}`);
   }
-  project = opened.workDir;
+  modelProject = opened.workDir;
   changeId = opened.changeId;
   changeKind = opened.kind;
   baseVersion = opened.baseVersion;
@@ -795,8 +809,8 @@ try {
 
   // Назначение не пересекается с рабочим каталогом: доставка внутрь рабочего
   // каталога мешала бы его очистке. Отказ — до всякой работы, каталог убирается.
-  if (isInsideDirectory(destination, project)) {
-    const cleaned = await call("model_versioning_clean", { project });
+  if (isInsideDirectory(destination, modelProject)) {
+    const cleaned = await call("model_versioning_clean", { project: modelProject });
     note(
       attempt,
       "Очистка рабочего каталога",
@@ -831,7 +845,7 @@ try {
     }
 
     phase("Шаг 1. Сверка 1 — проверить черновик");
-    let check1 = await call("model_check", { project });
+    let check1 = await call("model_check", { project: modelProject });
     note(attempt, "Сверка 1", check1.exitCode === 0 ? "нарушений нет" : `код ${check1.exitCode}`);
     for (let fix = 0; fix < ROUND_CAP && check1.exitCode === 1; fix++) {
       if (attempt + 1 > maxAttempts) break;
@@ -841,7 +855,7 @@ try {
       await analyst.ask(
         `Сверка 1 не прошла. Исправь черновик инструментами формирования по MCP — в пределах Намерения.\n${tail(check1.stderr, 4000)}`,
       );
-      check1 = await call("model_check", { project });
+      check1 = await call("model_check", { project: modelProject });
       note(attempt, "Сверка 1", check1.exitCode === 0 ? "нарушений нет после исправления" : `код ${check1.exitCode}`);
     }
     verifiedLatest("Сверка 1", "инструмент model_check", check1.exitCode);
@@ -864,7 +878,7 @@ try {
     }
 
     // Запись черновика — Сверка 1 прошла: материал стоп-знака 1 равен записанному в S3.
-    const savedFirst = await call("model_versioning_save", { project });
+    const savedFirst = await call("model_versioning_save", { project: modelProject });
     note(attempt, "Запись черновика", savedFirst.exitCode === 0 ? "черновик записан в S3" : `код ${savedFirst.exitCode}`);
     verifiedLatest("Запись черновика после Сверки 1", "инструмент model_versioning_save", savedFirst.exitCode);
     if (savedFirst.exitCode !== 0) {
@@ -874,13 +888,13 @@ try {
 
     // Черновик вызывающему показывает содержимое инструмента чтения, а не путь от субагента.
     const protoFiles = draftListing.filter((item) => item.path.startsWith("proto/") && item.path.endsWith("model.proto"));
-    draftPath = protoFiles.length > 0 ? `${project}/${protoFiles[0].path}` : "";
+    draftPath = protoFiles.length > 0 ? `${modelProject}/${protoFiles[0].path}` : "";
     const draftDigest = protoFiles.map((item) => item.content).join("\n");
     if (draftPath !== "") {
       try {
         await artifact.markdown(
           "draft",
-          `${protoFiles.map((item) => `## ${project}/${item.path}\n\n\`\`\`proto\n${item.content}\n\`\`\``).join("\n\n")}\n`,
+          `${protoFiles.map((item) => `## ${modelProject}/${item.path}\n\n\`\`\`proto\n${item.content}\n\`\`\``).join("\n\n")}\n`,
           { title: "Черновик Модели данных" },
         );
       } catch {
@@ -940,7 +954,7 @@ try {
     // Изменённое Изменение модели: вывод получает путь комплекта базовой
     // Версии модели — выводятся только дополнения к уже сгенерированному.
     const output = await call("model_apply_data_output", {
-      project,
+      project: modelProject,
       ...(baseKitDir === undefined ? {} : { base_kit: baseKitDir }),
     });
     note(attempt, "Вывод данных наката", output.exitCode === 0 ? "данные наката выведены" : `код ${output.exitCode}`);
@@ -967,7 +981,7 @@ try {
     }
 
     // Запись черновика — данные наката выведены: материал стоп-знака 2 равен записанному в S3.
-    const savedSecond = await call("model_versioning_save", { project });
+    const savedSecond = await call("model_versioning_save", { project: modelProject });
     note(attempt, "Запись черновика", savedSecond.exitCode === 0 ? "черновик записан в S3" : `код ${savedSecond.exitCode}`);
     verifiedLatest("Запись черновика после вывода Данных наката", "инструмент model_versioning_save", savedSecond.exitCode);
     if (savedSecond.exitCode !== 0) {
@@ -976,11 +990,11 @@ try {
     }
 
     // Стоп-знаки 2 и 3 получают данные наката этим же дайджестом — чтения каталога субагентом нет.
-    const applyDigest = `${applyListing.map((item) => `## ${project}/${item.path}\n\n${item.content}`).join("\n\n")}\n`;
+    const applyDigest = `${applyListing.map((item) => `## ${modelProject}/${item.path}\n\n${item.content}`).join("\n\n")}\n`;
     try {
       await artifact.markdown(
         "changelog",
-        `## ${project}/apply-data/changelogs/root-changelog.xml\n\n\`\`\`xml\n${rootChangelog.content}\n\`\`\`\n`,
+        `## ${modelProject}/apply-data/changelogs/root-changelog.xml\n\n\`\`\`xml\n${rootChangelog.content}\n\`\`\`\n`,
         { title: "Данные наката: корневой changelog" },
       );
       // Один артефакт на вид: changeset-файлы публикуются содержимым одним артефактом.
@@ -992,7 +1006,7 @@ try {
       } else {
         await artifact.markdown(
           "changelog-objects",
-          `${sqlFiles.map((item) => `## ${project}/${item.path}\n\n\`\`\`sql\n${item.content}\n\`\`\``).join("\n\n")}\n`,
+          `${sqlFiles.map((item) => `## ${modelProject}/${item.path}\n\n\`\`\`sql\n${item.content}\n\`\`\``).join("\n\n")}\n`,
           { title: `Данные наката: changeset-файлы (${sqlFiles.length})` },
         );
       }
@@ -1023,7 +1037,7 @@ try {
     const check2 = await call(
       "model_apply_data_check",
       {
-        project,
+        project: modelProject,
         database,
         index_prefix: indexPrefix,
         ...(baseKitDir === undefined ? {} : { base_kit: baseKitDir }),
@@ -1087,7 +1101,7 @@ try {
     }
     const applied = await call(
       "verification_database_apply",
-      { project, database, index_prefix: indexPrefix, insecure_tls: insecureTls },
+      { project: modelProject, database, index_prefix: indexPrefix, insecure_tls: insecureTls },
       { timeoutMs: LIQUIBASE_TIMEOUT_MS },
     );
     note(attempt, "Накат", applied.exitCode === 0 ? "данные наката применены ко всем целям" : `код ${applied.exitCode}`);
@@ -1100,8 +1114,8 @@ try {
     phase("Шаг 3. Сверка 3 — сравнить Модель из базы данных с черновиком");
     // Нужны обе цели: до принятия процесс доходит, только когда прошли все.
     const [verifyPg, verifyOs] = await Promise.all([
-      call("model_db_verify", { project, target: "postgresql", database }),
-      call("model_db_verify", { project, target: "opensearch", index_prefix: indexPrefix, insecure_tls: insecureTls }),
+      call("model_db_verify", { project: modelProject, target: "postgresql", database }),
+      call("model_db_verify", { project: modelProject, target: "opensearch", index_prefix: indexPrefix, insecure_tls: insecureTls }),
     ]);
     verifyPgLine = `цель postgresql — код ${verifyPg.exitCode}: ${tail(verifyPg.stdout, 4000)}`;
     verifyOsLine = `цель opensearch — код ${verifyOs.exitCode}: ${tail(verifyOs.stdout, 4000)}`;
@@ -1199,8 +1213,8 @@ try {
       // решение людей проверяется на свежем результате — Сверка 3 повторяется.
       phase("Проверить, что черновик не изменился за время согласования");
       const [againPg, againOs] = await Promise.all([
-        call("model_db_verify", { project, target: "postgresql", database }),
-        call("model_db_verify", { project, target: "opensearch", index_prefix: indexPrefix, insecure_tls: insecureTls }),
+        call("model_db_verify", { project: modelProject, target: "postgresql", database }),
+        call("model_db_verify", { project: modelProject, target: "opensearch", index_prefix: indexPrefix, insecure_tls: insecureTls }),
       ]);
       verifiedLatest("Сверка 3 после согласования, postgresql", "инструмент model_db_verify (postgresql)", againPg.exitCode);
       verifiedLatest("Сверка 3 после согласования, opensearch", "инструмент model_db_verify (opensearch)", againOs.exitCode);
@@ -1215,7 +1229,7 @@ try {
       // ответа идёт мосту доставки и в отчёт; доставка — последний шаг запуска,
       // после очисток, в конце этого сценария.
       phase("Опубликовать Версию модели");
-      const publishRun = await call("model_versioning_publish", { project }, { timeoutMs: LIQUIBASE_TIMEOUT_MS });
+      const publishRun = await call("model_versioning_publish", { project: modelProject }, { timeoutMs: LIQUIBASE_TIMEOUT_MS });
       note(
         attempt,
         "Публикация Версии модели",
@@ -1235,7 +1249,7 @@ try {
       publishedReference = published.reference;
       acceptedStatement = verbatim;
       outcome = "accepted";
-      reason = `${verbatim}Версия модели ${published.version} опубликована в S3.`;
+      reason = `${verbatim}Версия модели ${consumerProject}/${model}/${published.version} опубликована в S3.`;
     } else if (anyRejected) {
       outcome = "rejected";
       reason = `${verbatim}Черновик остаётся как есть.`;
@@ -1278,7 +1292,7 @@ if (verificationTouched) {
 if (workDirOpened) {
   phase("Очистить рабочий каталог запуска");
   try {
-    const cleanedWork = await call("model_versioning_clean", { project });
+    const cleanedWork = await call("model_versioning_clean", { project: modelProject });
     note(attempt, "Очистка рабочего каталога", cleanedWork.exitCode === 0 ? "рабочий каталог убран" : `код ${cleanedWork.exitCode}`);
     workDirCleaned = cleanedWork.exitCode === 0;
     if (cleanedWork.exitCode !== 0) {
@@ -1354,7 +1368,7 @@ if (outcome === "accepted" && publishedReference !== undefined) {
           notCovered.push("накат комплекта в настоящую базу данных — вне процесса: комплект проверен Накатом только в Проверочной базе данных");
           outcome = "accepted";
           reason =
-            `${acceptedStatement}Версия модели ${publishedVersion} опубликована в S3; Модель данных и комплект Данных наката доставлены в ${destination}. ` +
+            `${acceptedStatement}Версия модели ${consumerProject}/${model}/${publishedVersion} опубликована в S3; Модель данных и комплект Данных наката доставлены в ${destination}. ` +
             "Коммит и слияние у проекта-потребителя — вне процесса: решает сам проект.";
         }
       }
@@ -1389,7 +1403,7 @@ const publicationLine =
 const workDirLine =
   workDirCleaned === undefined
     ? "не открывался"
-    : `${project} — ${workDirCleaned ? "убран" : "не убран: причина — в разделе «Что не проверено»"}`;
+    : `${modelProject} — ${workDirCleaned ? "убран" : "не убран: причина — в разделе «Что не проверено»"}`;
 // Доставка в отчёте — по её состоянию: доставлено и сверено, не дошло или не доставлено.
 const deliveryLine = deliveryState.delivered
   ? `Модель данных и комплект Данных наката доставлены в ${destination} и сверены мостом с манифестом версии, процессом — с материалом стоп-знаков: ` +

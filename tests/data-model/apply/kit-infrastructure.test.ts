@@ -7,6 +7,12 @@
 // писатель в память собирает те же файлы и манифест, что писатель в каталог;
 // документ комплекта несёт текст содержимым, двоичное — contentBase64, байты
 // восстанавливаются точно.
+//
+// Задачи 4.1–4.2 изменения s3-layout-3: данные комплекта собираются
+// отдельно от упаковки — данные отдельной сборки равны данным полного
+// комплекта; упаковка описывается kit.json, сумма описания — по
+// каноническим байтам, той же упаковке — одна сумма, изменённому сценарию —
+// иная.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,7 +22,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DirectoryLayoutSource } from '../../../src/data-model/apply/infrastructure/kit/source.ts';
 import { DirectoryKitWriter } from '../../../src/data-model/apply/infrastructure/kit/writer.ts';
-import { assembleKit } from '../../../src/data-model/apply/infrastructure/kit/assembly.ts';
+import { assembleKit, assembleKitData } from '../../../src/data-model/apply/infrastructure/kit/assembly.ts';
+import { assembleKitPackaging } from '../../../src/data-model/apply/infrastructure/kit/packaging.ts';
 import { MemoryKitWriter } from '../../../src/data-model/apply/infrastructure/kit/memory-writer.ts';
 import { kitDocument } from '../../../src/data-model/apply/infrastructure/kit/document.ts';
 import type { KitContents } from '../../../src/data-model/apply/application/contracts.ts';
@@ -107,7 +114,7 @@ test('писатель: apply.sh исполняемый, манифест пос
   assert.ok(scriptStat.mode & 0o111, 'apply.sh исполняемый');
   const readme = await readFile(join(dest, 'README.md'), 'utf8');
   assert.match(readme, /Комплект Данных наката/);
-  assert.match(readme, /Происхождение: снимок/);
+  assert.equal(manifest.origin, 'снимок');
   assert.deepEqual(
     manifest.files.map((f) => f.path).sort(),
     ['README.md', 'apply.sh', 'changelogs/root-changelog.xml', 'liquibase_libs/postgresql-42.7.14.jar', 'opensearch/order.json'],
@@ -115,7 +122,7 @@ test('писатель: apply.sh исполняемый, манифест пос
 });
 
 test('шаблоны: секретов нет — только имена переменных окружения', async () => {
-  const readme = renderKitReadme('снимок');
+  const readme = renderKitReadme();
   const script = renderApplyScript();
   for (const content of [readme, script]) {
     for (const secretName of ['ZAI_AUTH_TOKEN', 'OPENSEARCH_ADMIN_PASSWORD', 'POSTGRES_PASSWORD']) {
@@ -180,7 +187,7 @@ test('сценарий наката: отказ цели — код 1 с поя�
 });
 
 test('инструкция комплекта: повторный запуск и переход между версиями', async () => {
-  const readme = renderKitReadme('снимок');
+  const readme = renderKitReadme();
   assert.match(readme, /## Переход между версиями/);
   assert.match(readme, /Повторный запуск безопасен/);
   assert.match(readme, /пустые цели и на цели предыдущей Версии модели/);
@@ -246,4 +253,90 @@ test('документ комплекта: текст — содержимым, 
   assert.ok(jar !== undefined && 'contentBase64' in jar, 'пакет драйвера идёт двоичным');
   const readme = restored.files.find((file) => file.path === 'README.md');
   assert.ok(readme !== undefined && 'content' in readme && readme.content.includes('Комплект Данных наката'));
+});
+
+test('данные отдельной сборки равны данным полного комплекта', () => {
+  const full = assembleKit(contents);
+  const dataPaths = full.files.filter((file) => file.path.startsWith('changelogs/') || file.path.startsWith('opensearch')).map((file) => file.path);
+  const alone = assembleKitData(contents);
+  assert.deepEqual(alone.map((file) => file.path), dataPaths, 'перечень путей данных');
+  for (const file of alone) {
+    const inFull = full.files.find((item) => item.path === file.path);
+    assert.ok(inFull !== undefined && Buffer.from(inFull.bytes).equals(Buffer.from(file.bytes)), file.path);
+  }
+  for (const packagingPath of ['README.md', 'apply.sh', 'liquibase_libs/postgresql-42.7.14.jar', 'manifest.json']) {
+    assert.equal(alone.some((file) => file.path === packagingPath), false, `упаковка в данные не попала: ${packagingPath}`);
+  }
+});
+
+test('данные отдельной сборки с базовым комплектом равны данным полного комплекта', () => {
+  const withBase: KitContents = {
+    ...contents,
+    baseKitFiles: [
+      { path: 'changelogs/root-changelog.xml', bytes: new TextEncoder().encode('<прошлый/>') },
+      { path: 'changelogs/objects/types/Version20261210000000_create_type_role.sql', bytes: new TextEncoder().encode('CREATE TYPE;\n') },
+      { path: 'opensearch/order.json', bytes: new TextEncoder().encode('{"properties":{"старое":{}}}') },
+    ],
+  };
+  const full = assembleKit(withBase);
+  const alone = assembleKitData(withBase);
+  assert.deepEqual(
+    alone.map((file) => file.path),
+    full.files.filter((file) => file.path.startsWith('changelogs/') || file.path.startsWith('opensearch')).map((file) => file.path),
+    'слияние с базовым комплектом то же',
+  );
+});
+
+test('упаковка: той же сборке — та же сумма, изменённому сценарию — иная', () => {
+  const driverFiles = [{ path: 'liquibase_libs/postgresql-42.7.14.jar', bytes: new TextEncoder().encode('jar') }];
+  const first = assembleKitPackaging({ script: renderApplyScript(), driverFiles });
+  const second = assembleKitPackaging({ script: renderApplyScript(), driverFiles });
+  assert.equal(second.sha256, first.sha256, 'та же упаковка — та же сумма');
+
+  const modified = assembleKitPackaging({ script: `${renderApplyScript()}\n# изменение сценария\n`, driverFiles });
+  assert.notEqual(modified.sha256, first.sha256, 'изменённый сценарий — иная сумма');
+
+  const otherDriver = assembleKitPackaging({
+    script: renderApplyScript(),
+    driverFiles: [{ path: 'liquibase_libs/postgresql-42.7.15.jar', bytes: new TextEncoder().encode('jar') }],
+  });
+  assert.notEqual(otherDriver.sha256, first.sha256, 'другой пакет драйвера — иная сумма');
+});
+
+test('упаковка: kit.json перечисляет файлы с суммами и размерами, сумма — по каноническим байтам', () => {
+  const driverFiles = [{ path: 'liquibase_libs/postgresql-42.7.14.jar', bytes: Uint8Array.from([0xca, 0xfe]) }];
+  const packaging = assembleKitPackaging({ script: renderApplyScript(), driverFiles });
+
+  assert.deepEqual(
+    packaging.files.map((file) => file.path),
+    ['README.md', 'apply.sh', 'liquibase_libs/postgresql-42.7.14.jar', 'kit.json'],
+  );
+  const kitJson = JSON.parse(new TextDecoder().decode(packaging.files.find((file) => file.path === 'kit.json')?.bytes)) as {
+    files: { path: string; sha256: string; size: number }[];
+    applyCommands: unknown[];
+    consumerParameters: unknown[];
+  };
+  assert.deepEqual(
+    kitJson.files.map((entry) => entry.path),
+    ['README.md', 'apply.sh', 'liquibase_libs/postgresql-42.7.14.jar'],
+    'kit.json не перечисляет сам себя',
+  );
+  for (const entry of kitJson.files) {
+    const file = packaging.files.find((item) => item.path === entry.path);
+    assert.ok(file !== undefined, entry.path);
+    assert.equal(entry.sha256, createHash('sha256').update(file.bytes).digest('hex'), entry.path);
+    assert.equal(entry.size, file.bytes.length, entry.path);
+  }
+  assert.equal(kitJson.applyCommands.length, 2, 'команды наката названы');
+  assert.equal(kitJson.consumerParameters.length, KIT_CONSUMER_PARAMETERS.length, 'параметры потребителя названы');
+
+  // Сумма — по каноническим байтам описания: JSON без пробелов с тем же
+  // содержанием, пересчитанный здесь же.
+  const canonical = new TextEncoder().encode(JSON.stringify(kitJson));
+  assert.equal(packaging.sha256, createHash('sha256').update(canonical).digest('hex'));
+
+  // Инструкция упаковки не называет происхождение — упаковка одна на все
+  // комплекты; происхождение называет манифест комплекта.
+  const readme = new TextDecoder().decode(packaging.files.find((file) => file.path === 'README.md')?.bytes);
+  assert.doesNotMatch(readme, /Происхождение/);
 });

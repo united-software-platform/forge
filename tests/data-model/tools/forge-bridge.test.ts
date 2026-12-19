@@ -32,11 +32,11 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   HTTP_DEFAULT_ADDRESS,
@@ -71,12 +71,17 @@ interface RunResult {
 function runScript(script: string, args: readonly string[], env: NodeJS.ProcessEnv, cwd?: string): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [script, ...args], { env, cwd });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (c: Buffer) => (stdout += c));
-    child.stderr.on('data', (c: Buffer) => (stderr += c));
+    // Куски собираются буферами и декодируются один раз: кусок может
+    // разрезать многобайтный символ UTF-8 — поразрядное приращение строк
+    // дало бы замену и другую длину.
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    child.stdout.on('data', (c: Buffer) => stdoutChunks.push(c));
+    child.stderr.on('data', (c: Buffer) => stderrChunks.push(c));
     child.on('error', reject);
-    child.on('close', (code) => resolve({ code, stdout, stderr }));
+    child.on('close', (code) =>
+      resolve({ code, stdout: Buffer.concat(stdoutChunks).toString('utf8'), stderr: Buffer.concat(stderrChunks).toString('utf8') }),
+    );
   });
 }
 
@@ -347,19 +352,29 @@ function callServerBridge(name: string, args: unknown): Promise<RunResult> {
 }
 
 test('паритет с мостом сервера: семь вызовов — равные код, stdout и stderr', async () => {
-  const calls: [string, string, Record<string, unknown>][] = [
-    ['чтение', 'read_draft', { project: supportProject }],
-    ['комплект документом', 'read_apply_data_kit', { project: supportProject }],
-    ['команда с кодом 0', 'model_check', { project: supportProject }],
-    ['код 1 Инструмента', 'model_add_entity', { project: '.tmp/forge-bridge-bad-entity', entity: 'заказ' }],
-    ['неизвестный инструмент', 'model_explode', {}],
-    ['аргумент вне схемы', 'read_draft', { project: supportProject, nope: 1 }],
-    ['путь с ..', 'read_draft', { project: 'tests/../outside' }],
-  ];
-  for (const [label, name, args] of calls) {
-    const viaServer = await callServerBridge(name, args);
-    const viaWorkflow = await callBridge(name, args);
-    assert.deepEqual(viaWorkflow, viaServer, `вызов «${label}» разошёлся у мостов`);
+  // Собственная копия учебного проекта: параллельные тести регенерируют
+  // его apply-data/ с текущими отметками времени — два вызова паритета
+  // расходились бы на чужой записи.
+  const parityProject = mkdtempSync(join(forgeRoot, '.tmp/forge-bridge-parity-'));
+  cpSync(join(forgeRoot, supportProject), parityProject, { recursive: true });
+  try {
+    const project = relative(forgeRoot, parityProject);
+    const calls: [string, string, Record<string, unknown>][] = [
+      ['чтение', 'read_draft', { project }],
+      ['комплект документом', 'read_apply_data_kit', { project }],
+      ['команда с кодом 0', 'model_check', { project }],
+      ['код 1 Инструмента', 'model_add_entity', { project: '.tmp/forge-bridge-bad-entity', entity: 'заказ' }],
+      ['неизвестный инструмент', 'model_explode', {}],
+      ['аргумент вне схемы', 'read_draft', { project, nope: 1 }],
+      ['путь с ..', 'read_draft', { project: 'tests/../outside' }],
+    ];
+    for (const [label, name, args] of calls) {
+      const viaServer = await callServerBridge(name, args);
+      const viaWorkflow = await callBridge(name, args);
+      assert.deepEqual(viaWorkflow, viaServer, `вызов «${label}» разошёлся у мостов`);
+    }
+  } finally {
+    rmSync(parityProject, { recursive: true, force: true });
   }
 });
 
@@ -661,6 +676,7 @@ async function startS3Mock(options: { readonly deny?: boolean } = {}): Promise<S
 
 /** Ссылка на Версию модели. */
 interface Reference {
+  project?: string;
   model: string;
   version: number;
   sha256: string;
@@ -707,7 +723,72 @@ function publishVersion(mock: S3Mock, model: string, version: number, files: rea
   return { model, version, sha256: sha256(manifestBytes) };
 }
 
-test('deliver на макете: полный набор записан, двоичный драйвер восстановлен, код 0', async () => {
+/** Сумма описания упаковки макета — каталог kit/<сумма>/ раскладки 3. */
+const PACKAGING_SHA = 'f'.repeat(64);
+
+/** Ключ файла от корня бакета — таблица раскладки 3: модуль — в model/<номер>/,
+ *  changeset — в историю apply-data/changelogs/, состояние — в apply-data/<номер>/,
+ *  упаковка — в kit/<сумма>/. */
+function layout3KeyOf(project: string, model: string, version: number, path: string): string {
+  const root = `models/${project}/${model}`;
+  if (path.startsWith('model/')) {
+    return `${root}/model/${version}/${path.slice('model/'.length)}`;
+  }
+  if (path.startsWith('kit/changelogs/objects/')) {
+    return `${root}/apply-data/changelogs/objects/${path.slice('kit/changelogs/objects/'.length)}`;
+  }
+  if (path === 'kit/changelogs/root-changelog.xml') {
+    return `${root}/apply-data/${version}/changelogs/root-changelog.xml`;
+  }
+  if (path.startsWith('kit/opensearch/')) {
+    return `${root}/apply-data/${version}/opensearch/${path.slice('kit/opensearch/'.length)}`;
+  }
+  if (path.startsWith('kit/opensearch-mapping/')) {
+    return `${root}/apply-data/${version}/opensearch-mapping/${path.slice('kit/opensearch-mapping/'.length)}`;
+  }
+  if (path === 'kit/manifest.json') {
+    return `${root}/apply-data/${version}/kit-manifest.json`;
+  }
+  if (path === 'kit/README.md' || path === 'kit/apply.sh' || path.startsWith('kit/liquibase_libs/')) {
+    return `kit/${PACKAGING_SHA}/${path.slice('kit/'.length)}`;
+  }
+  throw new Error(`путь вне раскладки 3: ${path}`);
+}
+
+/** Модуль модели раскладки 3: файл модели — по адресу пространства имён. */
+function namespaceModelFiles(project: string, model: string): VersionFile[] {
+  const segment = (value: string) => value.replace(/-/g, '_');
+  return [
+    textFile('model/buf.yaml', 'version: v2\n'),
+    textFile(`model/proto/${segment(project)}/${segment(model)}/v1/${segment(model)}.proto`, 'syntax = "proto3";\n'),
+  ];
+}
+
+/** Публикация Версии модели раскладки 3: манифест в model/<номер>/ адреса
+ *  models/<проект>/<модель>/, каждая запись — с ключом от корня бакета. */
+function publishLayout3(mock: S3Mock, project: string, model: string, version: number, files: readonly VersionFile[]): Reference {
+  const root = `models/${project}/${model}`;
+  const manifest = {
+    project,
+    model,
+    version,
+    layout: 3,
+    files: files.map((file) => ({
+      path: file.path,
+      key: layout3KeyOf(project, model, version, file.path),
+      sha256: sha256(file.bytes),
+      size: file.bytes.length,
+    })),
+  };
+  const manifestBytes = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+  mock.objects.set(`/forge/${root}/model/${version}/manifest.json`, manifestBytes);
+  for (const file of files) {
+    mock.objects.set(`/forge/${layout3KeyOf(project, model, version, file.path)}`, file.bytes);
+  }
+  return { project, model, version, sha256: sha256(manifestBytes) };
+}
+
+test('Версия прежней раскладки: полный набор записан, двоичный драйвер восстановлен, код 0', async () => {
   const mock = await startS3Mock();
   const files = [...mockModelFiles(), ...mockKitFiles()];
   const reference = publishVersion(mock, 'm', 1, files);
@@ -740,6 +821,103 @@ test('deliver на макете: полный набор записан, дво�
     const record = JSON.parse(await readFile(join(root, '.forge-delivery.json'), 'utf8')) as { reference: Reference };
     assert.deepEqual(record.reference, reference, 'запись доставки называет ссылку');
     assert.deepEqual(mock.violations, [], 'заголовки запросов подписаны как у операции «Версионирование»');
+  } finally {
+    await mock.close();
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+// Задача 8.1 изменения s3-layout-3: мост читает раскладку трёх областей —
+// манифест в model/<номер>/ адреса с проектом, ключи записей от корня
+// бакета, упаковка — из kit/<сумма>/; файл модели — по адресу пространства
+// имён ссылки.
+
+test('Раскладка трёх областей: полный набор доставлен по ключам от корня бакета', async () => {
+  const mock = await startS3Mock();
+  const changeset = mockChangesetFile();
+  const files = [...namespaceModelFiles('experience', 'achievement-case'), ...mockKitFiles(), changeset];
+  const reference = publishLayout3(mock, 'experience', 'achievement-case', 2, files);
+  const workspace = makeWorkspace('layout3-full');
+  try {
+    const result = await deliverBridge({ reference, destination: 'models/achievement-case' }, workspace, s3Env(mock.port));
+    assert.equal(result.code, 0, result.stderr);
+    const summary = JSON.parse(result.stdout) as DeliverySummary;
+    assert.equal(summary.files.length, files.length);
+
+    const root = join(workspace, 'models/achievement-case');
+    assert.deepEqual(await listFiles(root), [
+      '.forge-delivery.json',
+      'kit/README.md',
+      'kit/apply.sh',
+      'kit/changelogs/objects/types/Version20261216000000_create_type_role.sql',
+      'kit/changelogs/root-changelog.xml',
+      'kit/liquibase_libs/driver.jar',
+      'kit/manifest.json',
+      'kit/opensearch/order.json',
+      'model/buf.yaml',
+      'model/proto/experience/achievement_case/v1/achievement_case.proto',
+    ]);
+    const record = JSON.parse(await readFile(join(root, '.forge-delivery.json'), 'utf8')) as { reference: Reference };
+    assert.equal(record.reference.project, 'experience', 'запись доставки называет проект');
+    assert.deepEqual(mock.violations, [], 'подписи запросов — как у операции «Версионирование»');
+  } finally {
+    await mock.close();
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('Файл из истории: changeset читается из apply-data/changelogs/, не из области версии', async () => {
+  const mock = await startS3Mock();
+  const changeset = mockChangesetFile();
+  const files = [...namespaceModelFiles('experience', 'kwork'), ...mockKitFiles(), changeset];
+  const reference = publishLayout3(mock, 'experience', 'kwork', 1, files);
+  const workspace = makeWorkspace('layout3-history');
+  try {
+    const result = await deliverBridge({ reference, destination: 'models/kwork' }, workspace, s3Env(mock.port));
+    assert.equal(result.code, 0, result.stderr);
+    assert.ok(
+      mock.requests.some((request) => request.url === '/forge/models/experience/kwork/apply-data/changelogs/objects/types/Version20261216000000_create_type_role.sql'),
+      'changeset запрошен из истории наката',
+    );
+    assert.equal(
+      mock.requests.some((request) => request.url.startsWith('/forge/models/experience/kwork/versions/')),
+      false,
+      'области versions/ раскладки 3 нет',
+    );
+    const delivered = await readFile(join(workspace, 'models/kwork/kit/changelogs/objects/types/Version20261216000000_create_type_role.sql'));
+    assert.ok(delivered.equals(changeset.bytes), 'байты changeset — из истории');
+  } finally {
+    await mock.close();
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('Файл из области упаковки: инструкция и драйвер — из kit/<сумма>/', async () => {
+  const mock = await startS3Mock();
+  const files = [...namespaceModelFiles('experience', 'kwork'), ...mockKitFiles()];
+  const reference = publishLayout3(mock, 'experience', 'kwork', 1, files);
+  const workspace = makeWorkspace('layout3-packaging');
+  try {
+    const result = await deliverBridge({ reference, destination: 'models/kwork' }, workspace, s3Env(mock.port));
+    assert.equal(result.code, 0, result.stderr);
+    assert.ok(mock.requests.some((request) => request.url === `/forge/kit/${PACKAGING_SHA}/README.md`), 'инструкция — из каталога упаковки');
+    assert.ok(mock.requests.some((request) => request.url === `/forge/kit/${PACKAGING_SHA}/liquibase_libs/driver.jar`), 'драйвер — из каталога упаковки');
+    assert.ok((await stat(join(workspace, 'models/kwork/kit/apply.sh'))).mode & 0o111, 'apply.sh исполняемый');
+  } finally {
+    await mock.close();
+    rmSync(workspace, { recursive: true, force: true });
+  }
+});
+
+test('Неподдерживаемая раскладка: манифест называет раскладку 4 — код 4 до записи', async () => {
+  const mock = await startS3Mock();
+  const reference = publishVersion(mock, 'm', 1, [...mockModelFiles(), ...mockKitFiles()], 4);
+  const workspace = makeWorkspace('layout4');
+  try {
+    const result = await deliverBridge({ reference, destination: 'models/m' }, workspace, s3Env(mock.port));
+    assert.equal(result.code, 4);
+    assert.match(result.stderr, /раскладку 4 — мост её не поддерживает/);
+    assert.equal(existsSync(join(workspace, 'models')), false, 'назначение не создано');
   } finally {
     await mock.close();
     rmSync(workspace, { recursive: true, force: true });
@@ -853,8 +1031,14 @@ test('deliver: учебный проект опубликован в S3 — ко
           file.path.startsWith('vendor/'),
       )
       .map((file) => ({ path: `model/${file.path}`, bytes: file.bytes }));
+    // Раскладка 2 требует proto/**/model.proto; модуль учебного проекта
+    // живёт по адресу пространства имён (experience/example/v1/example.proto)
+    // — копия под именем model.proto только для этого посева раскладки 2.
+    const namespaceFile = module.find((file) => file.path.endsWith('/example.proto'));
+    assert.notEqual(namespaceFile, undefined, 'модуль учебного проекта — в пространстве имён');
     const reference = publishVersion(mock, 'example', 1, [
       ...module,
+      ...(namespaceFile === undefined ? [] : [{ path: 'model/proto/example/model.proto', bytes: namespaceFile.bytes }]),
       ...kit.map((file) => ({ path: `kit/${file.path}`, bytes: file.bytes })),
     ]);
 

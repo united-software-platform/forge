@@ -1,6 +1,9 @@
-// Задача 3.2: рабочие каталоги запуска — создание с записью
-// .forge-work.json, скачивание файлов базовой версии в корень, отметка
-// публикации, удаление; каталог игнорируется git.
+// Задача 3.2 и 2.2: рабочие каталоги запуска — создание с записью
+// .forge-work.json (проект, модель, идентификатор), скачивание файлов
+// базовой версии в корень, отметка публикации, удаление; каталог
+// игнорируется git.
+
+const PROJECT = 'experience';
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -22,14 +25,15 @@ test('создание: запись рабочего каталога и пут
   const { forgeRoot, cleanup } = await makeRoot();
   try {
     const copies = new DirectoryWorkingCopies({ forgeRoot });
-    const { workDir } = await copies.create({ model: 'kwork', changeId: 'c-1', baseVersion: 3 });
+    const { workDir } = await copies.create({ project: PROJECT, model: 'kwork', changeId: 'c-1', baseVersion: 3 });
 
     assert.equal(workDir, '.tmp/model-work/c-1');
     const record = await copies.record(workDir);
-    assert.deepEqual(record, { model: 'kwork', changeId: 'c-1', baseVersion: 3 });
+    assert.deepEqual(record, { project: PROJECT, model: 'kwork', changeId: 'c-1', baseVersion: 3 });
 
     await copies.markPublished(workDir, 4, 'a'.repeat(64));
     assert.deepEqual(await copies.record(workDir), {
+      project: PROJECT,
       model: 'kwork',
       changeId: 'c-1',
       baseVersion: 3,
@@ -45,7 +49,7 @@ test('запись файлов базовой версии — в корень 
   const { forgeRoot, cleanup } = await makeRoot();
   try {
     const copies = new DirectoryWorkingCopies({ forgeRoot });
-    const { workDir } = await copies.create({ model: 'kwork', changeId: 'c-2' });
+    const { workDir } = await copies.create({ project: PROJECT, model: 'kwork', changeId: 'c-2' });
 
     await copies.writeFiles(workDir, [
       { path: 'buf.yaml', bytes: new TextEncoder().encode('modules:') },
@@ -63,7 +67,7 @@ test('путь файла с выходом за рабочий каталог �
   const { forgeRoot, cleanup } = await makeRoot();
   try {
     const copies = new DirectoryWorkingCopies({ forgeRoot });
-    const { workDir } = await copies.create({ model: 'kwork', changeId: 'c-3' });
+    const { workDir } = await copies.create({ project: PROJECT, model: 'kwork', changeId: 'c-3' });
     await assert.rejects(
       () => copies.writeFiles(workDir, [{ path: '../побег', bytes: new Uint8Array(0) }]),
       /выходит за рабочий каталог/,
@@ -77,7 +81,7 @@ test('удаление убирает рабочий каталог; запис�
   const { forgeRoot, cleanup } = await makeRoot();
   try {
     const copies = new DirectoryWorkingCopies({ forgeRoot });
-    const { workDir } = await copies.create({ model: 'kwork', changeId: 'c-4' });
+    const { workDir } = await copies.create({ project: PROJECT, model: 'kwork', changeId: 'c-4' });
     await copies.remove(workDir);
     assert.equal(await copies.record(workDir), null);
   } finally {
@@ -90,7 +94,7 @@ test('источник файлов: модуль модели и apply-data с 
   try {
     const copies = new DirectoryWorkingCopies({ forgeRoot });
     const source = new DirectoryWorkingFilesSource({ forgeRoot });
-    const { workDir } = await copies.create({ model: 'kwork', changeId: 'c-5' });
+    const { workDir } = await copies.create({ project: PROJECT, model: 'kwork', changeId: 'c-5' });
     await copies.writeFiles(workDir, [
       { path: 'buf.yaml', bytes: new Uint8Array(1) },
       { path: 'forge.yaml', bytes: new Uint8Array(1) },

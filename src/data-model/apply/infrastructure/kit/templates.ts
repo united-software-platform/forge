@@ -45,11 +45,11 @@ export const KIT_CONSUMER_PARAMETERS: readonly KitConsumerParameter[] = [
   },
 ];
 
-/** Инструкция комплекта: происхождение, состав, накат и коды возврата. */
-export function renderKitReadme(origin: string): string {
+/** Инструкция комплекта: состав, накат и коды возврата. Происхождение
+ *  инструкция не называет — упаковка одна на все комплекты, происхождение
+ *  называет манифест комплекта. */
+export function renderKitReadme(): string {
   return `# Комплект Данных наката
-
-Происхождение: ${origin}
 
 ## Состав
 

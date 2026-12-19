@@ -1,15 +1,17 @@
-// Сборка комплекта — одна на обе формы, каталог и документ: файлы Данных
-// наката и пакеты драйвера идут байт-в-байт с сохранением относительных
-// путей, рядом — инструкция и сценарий наката из шаблонов; манифест
-// собирается по файлам комплекта (SHA-256 и размер). Манифест не содержит
-// сам себя и идёт последним. С базовым комплектом комплект накапливает
-// changeset: файлы базового комплекта лежат на прежних путях байт-в-байт,
-// дополнения mapping одного индекса сливаются в один файл, корневой
-// changelog собирается по непустым видам объектов объединения.
+// Сборка комплекта делится на данные и упаковку: данные — файлы Данных
+// наката с накоплением базового комплекта и корневой changelog; упаковка —
+// инструкция, сценарий наката и пакеты драйвера, одна на все комплекты.
+// Полный комплект собирает данные и упаковку вместе: файлы идут байт-в-байт
+// с сохранением относительных путей; манифест собирается по файлам
+// комплекта (SHA-256 и размер), не содержит сам себя и идёт последним.
+// Упаковку собирает packaging.ts — по сумме её описения она хранится
+// отдельно от моделей.
 
 import { createHash } from 'node:crypto';
 import type {
   KitContents,
+  KitDataLayout,
+  KitDataAssembler,
   KitFile,
   KitManifest,
   KitManifestEntry,
@@ -28,14 +30,28 @@ export interface AssembledKit {
   readonly manifest: KitManifest;
 }
 
+/** Сборка данных комплекта: слияние с базовым комплектом и корневой
+ *  changelog — без упаковки и манифеста. */
+export function assembleKitData(contents: KitDataLayout): readonly KitFile[] {
+  if (contents.baseKitFiles === undefined) {
+    return [...contents.dataFiles];
+  }
+  return mergeWithBaseKit(contents.dataFiles, contents.baseKitFiles);
+}
+
+/** Сборка данных комплекта как порт Приложения. */
+export class KitDataAssembly implements KitDataAssembler {
+  assemble(contents: KitDataLayout): readonly KitFile[] {
+    return assembleKitData(contents);
+  }
+}
+
 export function assembleKit(contents: KitContents): AssembledKit {
-  const dataFiles = contents.baseKitFiles === undefined
-    ? contents.dataFiles
-    : mergeWithBaseKit(contents.dataFiles, contents.baseKitFiles);
+  const dataFiles = assembleKitData(contents);
   const files: KitFile[] = [
     ...dataFiles,
     ...contents.driverFiles,
-    { path: 'README.md', bytes: new TextEncoder().encode(renderKitReadme(contents.origin)) },
+    { path: 'README.md', bytes: new TextEncoder().encode(renderKitReadme()) },
     { path: 'apply.sh', bytes: new TextEncoder().encode(renderApplyScript()) },
   ];
   const entries: KitManifestEntry[] = files.map((file) => ({

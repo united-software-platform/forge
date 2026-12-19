@@ -1,6 +1,8 @@
-// Задача 2.2: клиент S3 на макете хранилища — подпись в заголовках каждого
-// запроса, чтение и запись объектов, отсутствие объекта — null, отказ
-// доступа и недоступный адрес — ошибка окружения с причиной.
+// Задача 2.2, задача 3.2: клиент S3 на макете хранилища — подпись
+// в заголовках каждого запроса, чтение и запись объектов, отсутствие
+// объекта — null, теги записи — заголовок x-amz-tagging, чтение и запись
+// lifecycle — запросы ?lifecycle, отказ доступа и недоступный адрес —
+// ошибка окружения с причиной.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,13 +16,15 @@ interface RecordedRequest {
   readonly path: string;
   readonly authorization: string;
   readonly contentSha256: string | undefined;
+  readonly tagHeader: string | undefined;
   readonly body: Buffer;
 }
 
-/** Макет S3: сохраняет объекты в памяти и записывает подписанные запросы.
- *  Слушает с портом 0; адрес известен после старта — S3Mock.start(). */
+/** Макет S3: сохраняет объекты и lifecycle в памяти и записывает подписанные
+ *  запросы. Слушает с портом 0; адрес известен после старта — S3Mock.start(). */
 class S3Mock {
   readonly objects = new Map<string, Buffer>();
+  lifecycle: string | null = null;
   readonly requests: RecordedRequest[] = [];
   private readonly server: Server;
   private readonly listening: Promise<void>;
@@ -38,24 +42,41 @@ class S3Mock {
           path: request.url ?? '',
           authorization: String(request.headers.authorization ?? ''),
           contentSha256: request.headers['x-amz-content-sha256'] as string | undefined,
+          tagHeader: request.headers['x-amz-tagging'] as string | undefined,
           body,
         });
         if (this.failing) {
           response.writeHead(403).end();
           return;
         }
-        const path = request.url ?? '';
+        const url = new URL(request.url ?? '/', 'http://mock');
+        const path = url.pathname.replace(/\/$/, '');
+        if (url.search === '?lifecycle' && path === '/forge') {
+          if (request.method === 'GET') {
+            if (this.lifecycle === null) {
+              response.writeHead(404).end();
+              return;
+            }
+            response.writeHead(200).end(this.lifecycle);
+            return;
+          }
+          if (request.method === 'PUT') {
+            this.lifecycle = body.toString('utf8');
+            response.writeHead(200).end();
+            return;
+          }
+        }
         if (request.method === 'HEAD') {
-          response.writeHead(this.objects.has(path.replace(/\/$/, '')) ? 200 : 404).end();
+          response.writeHead(this.objects.has(path) ? 200 : 404).end();
           return;
         }
         if (request.method === 'PUT') {
-          this.objects.set(path.replace(/\/$/, ''), body);
+          this.objects.set(path, body);
           response.writeHead(200).end();
           return;
         }
         if (request.method === 'GET') {
-          const stored = this.objects.get(path);
+          const stored = this.objects.get(url.pathname);
           if (stored === undefined) {
             response.writeHead(404).end();
             return;
@@ -64,7 +85,7 @@ class S3Mock {
           return;
         }
         if (request.method === 'DELETE') {
-          const removed = this.objects.delete(path);
+          const removed = this.objects.delete(url.pathname);
           response.writeHead(removed ? 204 : 404).end();
           return;
         }
@@ -159,6 +180,46 @@ test('удаление объекта идемпотентно: отсутств
     await s3.deleteObject('models/kwork/changes/a/files.json');
     await s3.deleteObject('models/kwork/changes/a/files.json');
     assert.equal(await s3.getObject('models/kwork/changes/a/files.json'), null);
+  } finally {
+    await mock.close();
+  }
+});
+
+test('запись с тегами: заголовок x-amz-tagging подписан вместе с запросом', async () => {
+  const mock = await S3Mock.start();
+  try {
+    const s3 = client(mock);
+    await s3.putObject('models/kwork/changes/a/files.json', new TextEncoder().encode('{}'), {
+      'forge-kind': 'draft',
+    });
+
+    const [request] = mock.requests;
+    assert.equal(request.tagHeader, 'forge-kind=draft');
+    assert.match(request.authorization, /SignedHeaders=host;x-amz-content-sha256;x-amz-date;x-amz-tagging/);
+
+    await s3.putObject('models/kwork/latest.json', new TextEncoder().encode('{}'));
+    assert.equal(mock.requests[1].tagHeader, undefined);
+    assert.match(mock.requests[1].authorization, /SignedHeaders=host;x-amz-content-sha256;x-amz-date/);
+  } finally {
+    await mock.close();
+  }
+});
+
+test('lifecycle: нет конфигурации — пустая строка, запись читается назад', async () => {
+  const mock = await S3Mock.start();
+  try {
+    const s3 = client(mock);
+    assert.equal(await s3.getLifecycle(), '');
+    assert.equal(mock.requests[0].method, 'GET');
+    assert.equal(mock.requests[0].path, '/forge/?lifecycle');
+
+    const xml = '<LifecycleConfiguration><Rule><ID>draft</ID></Rule></LifecycleConfiguration>';
+    await s3.putLifecycle(xml);
+    assert.equal(mock.requests[1].method, 'PUT');
+    assert.equal(mock.requests[1].path, '/forge/?lifecycle');
+    assert.equal(mock.requests[1].body.toString('utf8'), xml);
+
+    assert.equal(await s3.getLifecycle(), xml);
   } finally {
     await mock.close();
   }

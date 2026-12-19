@@ -21,10 +21,18 @@ export interface ProjectStateReader {
   read(): Promise<ProjectState>;
 }
 
+/** Идентичность модуля из записи рабочего каталога: проект и модель. */
+export interface WorkingCopyIdentity {
+  readonly project: string;
+  readonly model: string;
+}
+
 export interface ProjectState {
   readonly hasBufYaml: boolean;
   readonly hasProtoDir: boolean;
   readonly hasForgeYaml: boolean;
+  /** Запись рабочего каталога .forge-work.json; нет или нечитаема — undefined. */
+  readonly identity?: WorkingCopyIdentity;
 }
 
 /** Порт вывода результата: выполнено — в stdout, отказ — в stderr. */
@@ -40,10 +48,6 @@ export interface Refusal {
 }
 
 /** Входные контракты команд: неизменяемы и логики не содержат [CLAR-009]. */
-export interface InitModelInput {
-  readonly packageName: string;
-}
-
 export interface AddEntityInput {
   readonly entityName: string;
 }

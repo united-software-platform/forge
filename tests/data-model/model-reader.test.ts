@@ -15,7 +15,7 @@ test('учебный проект читается через buf: Сущнос�
   assert.equal(result.kind, 'module');
   if (result.kind !== 'module') return;
 
-  const file = result.source.files.find((f) => f.name === 'forge/example/model.proto');
+  const file = result.source.files.find((f) => f.name === 'experience/example/v1/example.proto');
   assert.ok(file !== undefined, 'файл модели присутствует');
 
   // Две Сущности и два сообщения-идентификатора (пакетные файлы не входят).
@@ -39,7 +39,7 @@ test('учебный проект читается через buf: Сущнос�
   assert.equal(createdAt?.inOneof, false, 'created_at вне oneof');
 
   // Перечисление.
-  const enumFile = result.source.files.find((f) => f.name === 'forge/example/model.proto');
+  const enumFile = result.source.files.find((f) => f.name === 'experience/example/v1/example.proto');
   const orderStatus = enumFile?.enums.find((e) => e.name === 'OrderStatus');
   assert.ok(orderStatus !== undefined, 'перечисление OrderStatus прочитано');
   assert.deepEqual(

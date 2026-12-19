@@ -13,9 +13,10 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ExportApplyDataKitUseCase } from '../../../src/data-model/apply/application/export-apply-data-kit-use-case.ts';
+import { AssembleKitDataUseCase } from '../../../src/data-model/apply/application/assemble-kit-data-use-case.ts';
 import type { ApplyDataLayoutSource, KitFile } from '../../../src/data-model/apply/application/contracts.ts';
 import { DirectoryKitWriter } from '../../../src/data-model/apply/infrastructure/kit/writer.ts';
-import { createApplyDataKitExport, createApplyDataKitMemoryExport } from '../../../src/data-model/apply/index.ts';
+import { createApplyDataKitDataExport, createApplyDataKitExport } from '../../../src/data-model/apply/index.ts';
 import { EnvironmentError } from '../../../src/data-model/shared/index.ts';
 
 const BINARY_BYTES = Uint8Array.from(Array.from({ length: 256 }, (_, i) => i));
@@ -151,9 +152,10 @@ test('пакеты драйвера не подготовлены — ошибк
   await assert.rejects(useCase.execute({ origin: 'x' }), /liquibase_libs.*model-apply-data-setup/s);
 });
 
-// Задача 4.1 (model-versioning): фабрика сборки комплекта в память —
-// тот же комплект, что писатель в каталог: перечень, размеры, суммы и байты.
-test('комплект в памяти равен комплекту в каталоге', async () => {
+// Задача 4.1 (model-versioning), задача 4.4 (s3-layout-3): сборка данных
+// комплекта публичным входом — те же данные, что полному комплекту в каталог;
+// локальные пакеты драйвера не нужны.
+test('данные входа равны данным полного комплекта в каталоге', async () => {
   const root = await mkdtemp(join(tmpdir(), 'forge-kit-memory-'));
   try {
     const project = join(root, 'проект');
@@ -162,35 +164,31 @@ test('комплект в памяти равен комплекту в ката
     await mkdir(join(project, 'apply-data/opensearch'), { recursive: true });
     await mkdir(libs, { recursive: true });
     await writeFile(join(project, 'apply-data/changelogs/root-changelog.xml'), '<databaseChangeLog/>');
+    await writeFile(join(project, 'apply-data/changelogs/objects/types/Version20261219000000_create_type_role.sql'), 'CREATE TYPE;\n');
     await writeFile(join(project, 'apply-data/opensearch/order.json'), '{"properties":{}}');
     await writeFile(join(libs, 'postgresql-42.7.14.jar'), 'jar-bytes');
 
     const dest = await mkdtemp(join(tmpdir(), 'forge-kit-dest-'));
     try {
       const directoryExport = createApplyDataKitExport({ resultDir: project, liquibaseLibsDir: libs, destDir: dest });
-      const directoryOutput = await directoryExport.execute({ origin: 'models/kwork/versions/1' });
+      const directoryOutput = await directoryExport.execute({ origin: 'models/experience/kwork/versions/1' });
       assert.equal(directoryOutput.status, 'written');
 
-      const memoryExport = createApplyDataKitMemoryExport({ resultDir: project, liquibaseLibsDir: libs });
-      const memoryOutput = await memoryExport.assemble({ origin: 'models/kwork/versions/1' });
-      assert.equal(memoryOutput.status, 'written');
+      const dataExport = createApplyDataKitDataExport({ resultDir: project });
+      const dataOutput = await dataExport.execute({});
+      assert.equal(dataOutput.status, 'assembled');
+      if (dataOutput.status !== 'assembled') return;
 
-      const memoryFiles = [...memoryExport.files()].sort((a, b) => a.path.localeCompare(b.path));
-      const directoryFiles = (await readdir(dest, { recursive: true, withFileTypes: true }))
+      const dataPaths = dataOutput.files.map((file) => file.path).sort();
+      const kitDataPaths = (await readdir(dest, { recursive: true, withFileTypes: true }))
         .filter((entry) => entry.isFile())
-        .map((entry) => join(entry.parentPath, entry.name))
-        .map((absolute) => ({ absolute, relative: absolute.slice(dest.length + 1) }))
-        .sort((a, b) => a.relative.localeCompare(b.relative));
-
-      assert.deepEqual(
-        memoryFiles.map((file) => file.path),
-        directoryFiles.map((file) => file.relative),
-        'перечни файлов равны',
-      );
-      for (const file of memoryFiles) {
+        .map((entry) => join(entry.parentPath, entry.name).slice(dest.length + 1))
+        .filter((path) => path.startsWith('changelogs/') || path.startsWith('opensearch'))
+        .sort();
+      assert.deepEqual(dataPaths, kitDataPaths, 'перечни данных равны');
+      for (const file of dataOutput.files) {
         const onDisk = await readFile(join(dest, file.path));
         assert.ok(onDisk.equals(file.bytes), `байты равны: ${file.path}`);
-        assert.equal(file.bytes.length, onDisk.length, `размеры равны: ${file.path}`);
       }
     } finally {
       await rm(dest, { recursive: true, force: true });
@@ -290,6 +288,114 @@ test('без базового комплекта комплект байт-в-б
   assert.equal(output.status, 'written');
   for (const file of layout.dataFiles) {
     const written = await readFile(join(dest, file.path));
-    assert.ok(written.equals(Buffer.from(file.bytes)), `байт-в-байт: ${file.path}`);
+    assert.ok(written.equals(file.bytes), `байт-в-байт: ${file.path}`);
+  }
+});
+
+// Задача 4.3 изменения s3-layout-3: упаковка не зависит от модели —
+// комплекты разных моделей несут одни и те же README.md, apply.sh
+// и liquibase_libs/; происхождение называет манифест, не инструкция.
+test('Два комплекта', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'forge-kit-two-'));
+  try {
+    const libs = join(root, 'liquibase_libs');
+    await mkdir(libs, { recursive: true });
+    await writeFile(join(libs, 'postgresql-42.7.14.jar'), 'jar-bytes');
+
+    const kits: string[] = [];
+    for (const [index, indexBody] of ['{"a":1}', '{"b":2}'].entries()) {
+      const project = join(root, `проект-${index}`);
+      await mkdir(join(project, 'apply-data/changelogs'), { recursive: true });
+      await mkdir(join(project, 'apply-data/opensearch'), { recursive: true });
+      await writeFile(join(project, 'apply-data/changelogs/root-changelog.xml'), `<databaseChangeLog-${index}/>`);
+
+      await writeFile(join(project, 'apply-data/changelogs', `Version2026121900000${index}_create_table_t${index}.sql`), 'CREATE TABLE;\n');
+      await writeFile(join(project, 'apply-data/opensearch', `index${index}.json`), indexBody);
+
+      const dest = join(root, `комплект-${index}`);
+      const useCase = createApplyDataKitExport({ resultDir: project, liquibaseLibsDir: libs, destDir: dest });
+      const output = await useCase.execute({ origin: `models/experience/model${index}/versions/1` });
+      assert.equal(output.status, 'written');
+      kits.push(dest);
+    }
+
+    for (const packagingPath of ['README.md', 'apply.sh', 'liquibase_libs/postgresql-42.7.14.jar']) {
+      const first = await readFile(join(kits[0], packagingPath));
+      const second = await readFile(join(kits[1], packagingPath));
+      assert.ok(first.equals(second), `упаковка различается между моделями: ${packagingPath}`);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('Происхождение', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'forge-kit-origin-'));
+  try {
+    const project = join(root, 'проект');
+    const libs = join(root, 'liquibase_libs');
+    await mkdir(join(project, 'apply-data/changelogs'), { recursive: true });
+    await mkdir(join(project, 'apply-data/opensearch'), { recursive: true });
+    await mkdir(libs, { recursive: true });
+    await writeFile(join(project, 'apply-data/changelogs/root-changelog.xml'), '<databaseChangeLog/>');
+    await writeFile(join(project, 'apply-data/opensearch', 'order.json'), '{"properties":{}}');
+    await writeFile(join(libs, 'postgresql-42.7.14.jar'), 'jar-bytes');
+
+    const dest = join(root, 'комплект');
+    const useCase = createApplyDataKitExport({ resultDir: project, liquibaseLibsDir: libs, destDir: dest });
+    const output = await useCase.execute({ origin: 'models/experience/kwork/versions/3' });
+    assert.equal(output.status, 'written');
+    if (output.status !== 'written') return;
+
+    const readme = await readFile(join(dest, 'README.md'), 'utf8');
+    assert.doesNotMatch(readme, /kwork/, 'README не называет модель');
+    assert.doesNotMatch(readme, /models\//, 'README не называет адрес публикации');
+    assert.doesNotMatch(readme, /Происхождение/, 'README не называет происхождение');
+    assert.equal(output.manifest.origin, 'models/experience/kwork/versions/3', 'манифест называет происхождение');
+    const writtenManifest = JSON.parse(await readFile(join(dest, 'manifest.json'), 'utf8'));
+    assert.equal(writtenManifest.origin, 'models/experience/kwork/versions/3');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+// Задача 4.4 изменения s3-layout-3: публичный вход сборки данных комплекта —
+// данные без упаковки, локальные пакеты драйвера не нужны.
+test('данные комплекта без liquibase_libs: тот же перечень, что полному комплекту', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'forge-kit-data-'));
+  try {
+    const project = join(root, 'проект');
+    await mkdir(join(project, 'apply-data/changelogs/objects/types'), { recursive: true });
+    await mkdir(join(project, 'apply-data/opensearch'), { recursive: true });
+    await writeFile(join(project, 'apply-data/changelogs/root-changelog.xml'), '<databaseChangeLog/>');
+    await writeFile(join(project, 'apply-data/changelogs/objects/types/Version20261219000000_create_type_role.sql'), 'CREATE TYPE;\n');
+    await writeFile(join(project, 'apply-data/opensearch', 'order.json'), '{"properties":{}}');
+
+    const dataExport = createApplyDataKitDataExport({ resultDir: project });
+    const output = await dataExport.execute({});
+    assert.equal(output.status, 'assembled');
+    if (output.status !== 'assembled') return;
+    assert.deepEqual(
+      output.files.map((file) => file.path),
+      [
+        'changelogs/objects/types/Version20261219000000_create_type_role.sql',
+        'changelogs/root-changelog.xml',
+        'opensearch/order.json',
+      ],
+      'данные без упаковки и манифеста',
+    );
+    for (const packagingPath of ['README.md', 'apply.sh', 'liquibase_libs/…', 'manifest.json']) {
+      assert.equal(output.files.some((file) => file.path === packagingPath), false);
+    }
+
+    const incomplete = new AssembleKitDataUseCase({
+      dataSource: {
+        read: async () => ({ dataFiles: [dataFile('opensearch/order.json')] }),
+      },
+      dataAssembler: { assemble: (contents) => [...contents.dataFiles] },
+    });
+    assert.deepEqual(await incomplete.execute({}), { status: 'incomplete', missing: 'changelogs/root-changelog.xml' });
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });

@@ -5,12 +5,17 @@
 // Задача 3.3 изменения apply-data-history: маршруты макета S3 отвечают
 // по ключам истории и области версии; import публикует Версию модели 1
 // с changeset в истории, open читает её по ключам манифеста.
+// Задача 5.2/5.3 изменения s3-layout-3: раскладка трёх областей — история
+// в apply-data/changelogs/, состояние в apply-data/<номер>/, модуль
+// в model/<номер>/; упаковка — засеянный каталог kit/<сумма>/, публикация
+// её не пишет, манифест перечисляет ключом.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
-import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -42,8 +47,10 @@ function run(args: readonly string[], env: NodeJS.ProcessEnv): Promise<Run> {
 }
 
 /** Макет S3 для setup: HEAD и PUT бакета — успех. */
-function s3SetupMock(): Promise<{ readonly server: Server; readonly address: string }> {
+function s3SetupMock(): Promise<{ readonly server: Server; readonly address: string; readonly requests: string[] }> {
+  const requests: string[] = [];
   const server = createServer((request, response) => {
+    requests.push(`${request.method} ${request.url}`);
     if (request.method === 'HEAD') {
       response.writeHead(200).end();
       return;
@@ -52,7 +59,8 @@ function s3SetupMock(): Promise<{ readonly server: Server; readonly address: str
       response.writeHead(200).end();
       return;
     }
-    response.writeHead(405).end();
+    // GET ?lifecycle и чтение описания упаковки — конфигурации нет.
+    response.writeHead(404).end();
   });
   return new Promise((resolveMock) => {
     server.listen(0, '127.0.0.1', () => {
@@ -60,12 +68,13 @@ function s3SetupMock(): Promise<{ readonly server: Server; readonly address: str
       if (address === null || typeof address === 'string') {
         throw new Error('макет S3 не выдал порт');
       }
-      resolveMock({ server, address: `http://127.0.0.1:${address.port}` });
+      resolveMock({ server, address: `http://127.0.0.1:${address.port}`, requests });
     });
   });
 }
 
 const KEYS = { FORGE_S3_ACCESS_KEY: 'test-key', FORGE_S3_SECRET_KEY: 'test-secret' };
+const PROJECT = 'experience';
 
 test('неизвестная подкоманда — код 2, stderr, пустой stdout', async () => {
   const runResult = await run(['unknown'], KEYS);
@@ -75,25 +84,25 @@ test('неизвестная подкоманда — код 2, stderr, пуст
 });
 
 test('неизвестный аргумент — код 2', async () => {
-  const runResult = await run(['open', '--model', 'kwork', '--лишний'], KEYS);
+  const runResult = await run(['open', '--project', PROJECT, '--model', 'kwork', '--лишний'], KEYS);
   assert.equal(runResult.code, 2);
   assert.match(runResult.stderr, /аргументы команды не разобраны/);
 });
 
 test('имя модели вне правила — код 2, к S3 обращения нет', async () => {
-  const runResult = await run(['open', '--model', 'shop/orders'], KEYS);
+  const runResult = await run(['open', '--project', PROJECT, '--model', 'shop/orders'], KEYS);
   assert.equal(runResult.code, 2);
   assert.match(runResult.stderr, /имя модели/);
 });
 
 test('секрет не задан — код 2 с именем переменной', async () => {
-  const runResult = await run(['open', '--model', 'kwork'], {});
+  const runResult = await run(['open', '--project', PROJECT, '--model', 'kwork'], {});
   assert.equal(runResult.code, 2);
   assert.match(runResult.stderr, /FORGE_S3_ACCESS_KEY не задана/);
 });
 
 test('ключ доступа аргументом — код 2', async () => {
-  const runResult = await run(['open', '--model', 'kwork', '--access-key', 'X'], KEYS);
+  const runResult = await run(['open', '--project', PROJECT, '--model', 'kwork', '--access-key', 'X'], KEYS);
   assert.equal(runResult.code, 2);
   assert.match(runResult.stderr, /переменными окружения/);
 });
@@ -121,19 +130,23 @@ test('save каталога без записи — код 1 с причиной
 });
 
 test('S3 недоступен — код 2 с адресом', async () => {
-  const runResult = await run(['open', '--model', 'kwork'], { ...KEYS, FORGE_S3_ENDPOINT: 'http://127.0.0.1:1' });
+  const runResult = await run(['open', '--project', PROJECT, '--model', 'kwork'], { ...KEYS, FORGE_S3_ENDPOINT: 'http://127.0.0.1:1' });
   assert.equal(runResult.code, 2);
   assert.match(runResult.stderr, /S3 недоступен: http:\/\/127\.0\.0\.1:1/);
 });
 
-test('setup на макете S3 — код 0 и строка JSON', async () => {
+test('setup на макете S3 — код 0, lifecycle и упаковка записаны', async () => {
   const mock = await s3SetupMock();
   try {
     const runResult = await run(['setup'], { ...KEYS, FORGE_S3_ENDPOINT: mock.address });
-    assert.equal(runResult.code, 0);
+    assert.equal(runResult.code, 0, runResult.stderr);
     assert.equal(runResult.stderr, '');
     const line = JSON.parse(runResult.stdout) as { readonly status: string };
     assert.equal(line.status, 'exists');
+    assert.ok(mock.requests.includes('GET /forge/?lifecycle'), 'конфигурация lifecycle прочитана до записи');
+    assert.ok(mock.requests.includes('PUT /forge/?lifecycle'), 'правило lifecycle записано');
+    assert.ok(mock.requests.some((lineRequest) => /^PUT \/forge\/kit\/[0-9a-f]{64}\/kit\.json$/.test(lineRequest)), 'описание упаковки записано под суммой');
+    assert.equal(mock.requests.at(-1), 'PUT /forge/kit/current.json', 'kit/current.json — последняя запись');
   } finally {
     mock.server.close();
   }
@@ -158,7 +171,7 @@ test('setup создаёт отсутствующий бакет — стату�
       ...KEYS,
       FORGE_S3_ENDPOINT: `http://127.0.0.1:${address.port}`,
     });
-    assert.equal(runResult.code, 0);
+    assert.equal(runResult.code, 0, runResult.stderr);
     const line = JSON.parse(runResult.stdout) as { readonly status: string };
     assert.equal(line.status, 'created');
   } finally {
@@ -186,7 +199,7 @@ test('open новой модели на макете S3 — код 0, workDir и
     if (address === null || typeof address === 'string') {
       throw new Error('макет S3 не выдал порт');
     }
-    const open = await run(['open', '--model', 'kwork'], {
+    const open = await run(['open', '--project', PROJECT, '--model', 'kwork'], {
       ...KEYS,
       FORGE_S3_ENDPOINT: `http://127.0.0.1:${address.port}`,
     });
@@ -216,8 +229,30 @@ test('open новой модели на макете S3 — код 0, workDir и
 
 test('import публикует Версию модели 1 с changeset в истории; open читает по ключам', async () => {
   // Макет S3 с памятью: PUT складывает объекты и журнал ключей, GET отдаёт —
-  // маршруты отвечают и по ключам истории, и по ключам области версии.
-  const objects = new Map<string, Buffer>();
+  // маршруты отвечают и по ключам истории, и по ключам областей модели.
+  // Действующая упаковка засеяна заранее — как её записывает подготовка
+  // бакета: current.json, kit.json и файлы упаковки под суммой описания.
+  const readmeBytes = Buffer.from('readme упаковки', 'utf8');
+  const packagingSha = createHash('sha256').update(Buffer.from(JSON.stringify({
+    files: [{ path: 'README.md', sha256: createHash('sha256').update(readmeBytes).digest('hex'), size: readmeBytes.length }],
+    applyCommands: [],
+    consumerParameters: [],
+  }))).digest('hex');
+  const objects = new Map<string, Buffer>([
+    ['/forge/kit/current.json', Buffer.from(`${JSON.stringify({ sha256: packagingSha })}\n`, 'utf8')],
+    [`/forge/kit/${packagingSha}/README.md`, readmeBytes],
+  ]);
+  objects.set(
+    `/forge/kit/${packagingSha}/kit.json`,
+    Buffer.from(
+      `${JSON.stringify({
+        files: [{ path: 'README.md', sha256: createHash('sha256').update(readmeBytes).digest('hex'), size: readmeBytes.length }],
+        applyCommands: [],
+        consumerParameters: [],
+      }, null, 2)}\n`,
+      'utf8',
+    ),
+  );
   const puts: string[] = [];
   const server = createServer((request, response) => {
     const path = request.url ?? '';
@@ -255,41 +290,50 @@ test('import публикует Версию модели 1 с changeset в ис
       throw new Error('макет S3 не выдал порт');
     }
     const env = { ...KEYS, FORGE_S3_ENDPOINT: `http://127.0.0.1:${address.port}` };
+    const root = `/forge/models/${PROJECT}/example`;
+    // Имена changeset учебного проекта нестабильны: apply-data/
+    // восстанавливается командой вывода с текущей отметкой времени — имя
+    // читается из каталога, а не зашивается.
+    const typesSql = (await readdir(join(FORGE_ROOT, 'tests/support/project/apply-data/changelogs/objects/types')))
+      .filter((name) => name.endsWith('.sql'))
+      .sort();
+    assert.equal(typesSql.length > 0, true, 'учебный проект подготовлен: mise run model-apply-data');
 
-    const imported = await run(['import', '--model', 'example', '--from', 'tests/support/project'], env);
+    const imported = await run(['import', '--project', PROJECT, '--model', 'example', '--from', 'tests/support/project'], env);
     assert.equal(imported.code, 0, imported.stderr);
     const importLine = JSON.parse(imported.stdout) as { readonly status: string; readonly version: number };
     assert.equal(importLine.status, 'published');
     assert.equal(importLine.version, 1, 'импорт публикует первую Версию модели');
 
-    // Changeset — в истории наката модели; в области Версии модели их нет.
-    const historyPuts = puts.filter((key) => key.startsWith('/forge/models/example/changelog/objects/'));
+    // Changeset — в истории наката модели; в состоянии Версии модели их нет.
+    const historyPuts = puts.filter((key) => key.startsWith(`${root}/apply-data/changelogs/objects/`));
     assert.ok(historyPuts.length > 0, 'changeset записаны в историю');
-    assert.equal(
-      puts.some((key) => /^\/forge\/models\/example\/versions\/1\/kit\/changelogs\/objects\//.test(key)),
-      false,
-      'в области Версии модели changeset нет',
-    );
-    assert.ok(puts.includes('/forge/models/example/versions/1/model/buf.yaml'), 'модуль модели — в области версии');
-    assert.ok(puts.includes('/forge/models/example/versions/1/kit/changelogs/root-changelog.xml'), 'корневой changelog — упаковка в области версии');
-    assert.ok(puts.includes('/forge/models/example/versions/1/kit/manifest.json'), 'манифест комплекта — упаковка в области версии');
-    assert.equal(puts[puts.length - 2], '/forge/models/example/versions/1/manifest.json', 'манифест версии — предпоследний');
-    assert.equal(puts[puts.length - 1], '/forge/models/example/latest.json', 'latest.json замыкает публикацию');
+    assert.equal(puts.some((key) => key.startsWith(`${root}/apply-data/1/changelogs/objects/`)), false, 'в состоянии Версии модели changeset нет');
+    assert.ok(puts.includes(`${root}/model/1/buf.yaml`), 'модуль модели — в model/<номер>/');
+    assert.ok(puts.includes(`${root}/model/1/proto/experience/example/v1/example.proto`), 'файл модели — по адресу пространства имён');
+    assert.ok(puts.includes(`${root}/apply-data/1/changelogs/root-changelog.xml`), 'корневой changelog — состояние Версии модели');
+    assert.ok(puts.includes(`${root}/apply-data/1/kit-manifest.json`), 'манифест комплекта — состояние Версии модели');
+    assert.equal(puts.some((key) => key.startsWith(`/forge/kit/${packagingSha}/`)), false, 'упаковку публикация не пишет');
+    assert.equal(puts[puts.length - 2], `${root}/model/1/manifest.json`, 'манифест версии — предпоследний');
+    assert.equal(puts[puts.length - 1], `${root}/model/latest.json`, 'model/latest.json замыкает публикацию');
 
-    const manifest = JSON.parse((objects.get('/forge/models/example/versions/1/manifest.json') ?? Buffer.alloc(0)).toString('utf8')) as {
+    const manifest = JSON.parse((objects.get(`${root}/model/1/manifest.json`) ?? Buffer.alloc(0)).toString('utf8')) as {
       readonly layout?: number;
       readonly files: readonly { readonly path: string; readonly key?: string }[];
     };
-    assert.equal(manifest.layout, 2);
-    const changeset = manifest.files.find((entry) => entry.path === 'kit/changelogs/objects/types/Version20261216101000_create_type_order_status.sql');
+    assert.equal(manifest.layout, 3);
+    const changeset = manifest.files.find((entry) => entry.path === `kit/changelogs/objects/types/${typesSql[0]}`);
     assert.notEqual(changeset, undefined, 'манифест перечисляет changeset');
-    assert.equal(changeset?.key, 'changelog/objects/types/Version20261216101000_create_type_order_status.sql', 'с ключом истории');
+    assert.equal(changeset?.key, `models/${PROJECT}/example/apply-data/changelogs/objects/types/${typesSql[0]}`, 'с ключом истории от корня бакета');
     const index = manifest.files.find((entry) => entry.path === 'kit/opensearch/order.json');
-    assert.equal(index?.key, 'versions/1/opensearch/order.json', 'Index JSON — с ключом области версии');
+    assert.equal(index?.key, `models/${PROJECT}/example/apply-data/1/opensearch/order.json`, 'Index JSON — с ключом состояния Версии модели');
+    const readme = manifest.files.find((entry) => entry.path === 'kit/README.md');
+    assert.equal(readme?.key, `kit/${packagingSha}/README.md`, 'упаковка — ключом каталога под суммой описания');
 
-    // Открытие поверх раскладки 2: маршруты отдают changeset по ключам истории,
-    // состояние и упаковку — по ключам области версии; base/kit/ собран.
-    const opened = await run(['open', '--model', 'example'], env);
+    // Открытие поверх Версии модели: маршруты отдают changeset по ключам
+    // истории, состояние — по ключам apply-data/<номер>/; base/kit/ собран
+    // без упаковки.
+    const opened = await run(['open', '--project', PROJECT, '--model', 'example'], env);
     assert.equal(opened.code, 0, opened.stderr);
     const openLine = JSON.parse(opened.stdout) as {
       readonly status: string;
@@ -301,9 +345,9 @@ test('import публикует Версию модели 1 с changeset в ис
     assert.equal(openLine.kind, 'changed');
     assert.equal(openLine.baseVersion, 1);
     const baseChangeset = await readFile(
-      join(FORGE_ROOT, openLine.baseKitDir, 'changelogs', 'objects', 'types', 'Version20261216101000_create_type_order_status.sql'),
+      join(FORGE_ROOT, openLine.baseKitDir, 'changelogs', 'objects', 'types', typesSql[0]),
     );
-    const historyBytes = objects.get('/forge/models/example/changelog/objects/types/Version20261216101000_create_type_order_status.sql') ?? Buffer.alloc(0);
+    const historyBytes = objects.get(`${root}/apply-data/changelogs/objects/types/${typesSql[0]}`) ?? Buffer.alloc(0);
     assert.ok(baseChangeset.equals(historyBytes), 'changeset в base/kit/ равен файлу истории');
 
     const cleaned = await run(['clean', '--work', openLine.workDir], env);
