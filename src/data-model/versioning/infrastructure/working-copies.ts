@@ -1,7 +1,8 @@
 // Рабочие каталоги запуска: .tmp/model-work/<идентификатор Изменения модели>/
 // внутри корня forge. Запись .forge-work.json связывает каталог с областью
-// Изменения модели в S3; файлы базовой Версии модели скачиваются в корень
-// каталога. Каталог вне git: .tmp/ игнорируется. Отметка публикации
+// Изменения модели в S3 и называет проект и модель — идентичность модуля
+// для Инструмента формирования; файлы базовой Версии модели скачиваются
+// в корень каталога. Каталог вне git: .tmp/ игнорируется. Отметка публикации
 // дописывает в запись номер версии и сумму манифеста.
 
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
@@ -26,6 +27,7 @@ export class DirectoryWorkingCopies implements WorkingCopies {
   }
 
   async create(input: {
+    readonly project: string;
     readonly model: string;
     readonly changeId: string;
     readonly baseVersion?: number;
@@ -33,6 +35,7 @@ export class DirectoryWorkingCopies implements WorkingCopies {
     const workDir = `.tmp/model-work/${input.changeId}`;
     const absolute = resolve(this.options.forgeRoot, workDir);
     const record: WorkingCopyRecord = {
+      project: input.project,
       model: input.model,
       changeId: input.changeId,
       ...(input.baseVersion === undefined ? {} : { baseVersion: input.baseVersion }),

@@ -81,10 +81,10 @@ export const TOOL_CATALOG: readonly CatalogDefinition[] = [
   define(
     'model_init',
     'Подготовить модуль модели',
-    'Готовит модуль новой модели: buf.yaml, forge.yaml, копию date.proto и model.proto с пакетом. Возвращает код возврата, stdout и stderr команды формирования.',
-    z.strictObject({ project: z.string(), package: z.string() }),
-    (value: { project: string; package: string }) =>
-      command(FORMATION_CLI, [value.project, 'init', value.package], SHORT_TIMEOUT_MS, {
+    'Готовит модуль новой модели: buf.yaml, forge.yaml, копию date.proto и model.proto — пространство имён выводится из записи рабочего каталога, аргумент пакета не нужен. Возвращает код возврата, stdout и stderr команды формирования.',
+    z.strictObject({ project: z.string() }),
+    (value: { project: string }) =>
+      command(FORMATION_CLI, [value.project, 'init'], SHORT_TIMEOUT_MS, {
         insecureTls: false,
         paths: [value.project],
       }),
@@ -235,10 +235,10 @@ export const TOOL_CATALOG: readonly CatalogDefinition[] = [
   define(
     'model_versioning_open',
     'Открыть Изменение модели',
-    'Создаёт рабочий каталог запуска в S3-хранилище версий: у модели есть Версия модели — скачивает её модуль в каталог. Возвращает код возврата команды Версионирования и строку результата — путь рабочего каталога, идентификатор Изменения модели и вид: новое или изменённое.',
-    z.strictObject({ model: z.string() }),
-    (value: { model: string }) =>
-      command(VERSIONING_CLI, ['open', '--model', value.model], SHORT_TIMEOUT_MS, {
+    'Создаёт рабочий каталог запуска по проекту-потребителю и имени модели — адресу models/<project>/<model>/ в S3: у модели есть Версия модели — скачивает её модуль в каталог. Возвращает код возврата команды Версионирования и строку результата — путь рабочего каталога, идентификатор Изменения модели и вид: новое или изменённое.',
+    z.strictObject({ project: z.string(), model: z.string() }),
+    (value: { project: string; model: string }) =>
+      command(VERSIONING_CLI, ['open', '--project', value.project, '--model', value.model], SHORT_TIMEOUT_MS, {
         insecureTls: false,
         paths: [],
       }),

@@ -8,10 +8,11 @@
 // и внутри корня forge.
 
 import { parseArgs } from 'node:util';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { EnvironmentError } from '../shared/index.ts';
-import { createApplyDataKitMemoryExport } from '../apply/index.ts';
+import { createApplyDataKitDataExport, readKitPackaging } from '../apply/index.ts';
 import { insideForge } from './index.ts';
 import { OpenChangeUseCase } from './application/open-change.ts';
 import { SaveDraftUseCase } from './application/save-draft.ts';
@@ -20,18 +21,18 @@ import { CleanWorkingCopyUseCase } from './application/clean-working-copy.ts';
 import { ImportModelUseCase } from './application/import-model.ts';
 import { SetupUseCase } from './application/setup.ts';
 import { S3Client } from './infrastructure/s3-client.ts';
-import { S3BucketSetup, S3ModelStorage, S3VersioningReader } from './infrastructure/s3-storage.ts';
+import { S3BucketSetup, S3ModelStorage, S3PackagingReader, S3PackagingWriter, S3VersioningReader } from './infrastructure/s3-storage.ts';
 import { UuidChangeIdGenerator } from './infrastructure/change-id.ts';
 import { readS3Environment } from './infrastructure/s3-environment.ts';
 import { DirectoryWorkingCopies, DirectoryWorkingFilesSource } from './infrastructure/working-copies.ts';
-import type { KitMemoryExport } from './application/contracts.ts';
+import type { KitDataExport } from './application/contracts.ts';
 
 const forgeRoot = resolve(import.meta.dirname, '../../..');
 const LIQUIBASE_LIBS_DIR = resolve(forgeRoot, 'liquibase_libs');
 
 const SUBCOMMANDS = new Set(['open', 'save', 'publish', 'clean', 'import', 'setup']);
 const USAGE =
-  'допустимы: open --model <имя>, save --work <каталог>, publish --work <каталог>, clean --work <каталог>, import --model <имя> --from <каталог>, setup';
+  'допустимы: open --project <имя> --model <имя>, save --work <каталог>, publish --work <каталог>, clean --work <каталог>, import --project <имя> --model <имя> --from <каталог>, setup';
 
 function failUsage(message: string): never {
   process.stderr.write(`${message}\n`);
@@ -53,11 +54,12 @@ let args: ReturnType<typeof parseArgs>;
 try {
   args = parseArgs({
     args: argv,
-    options: {
-      model: { type: 'string' },
-      work: { type: 'string' },
-      from: { type: 'string' },
-    },
+      options: {
+        project: { type: 'string' },
+        model: { type: 'string' },
+        work: { type: 'string' },
+        from: { type: 'string' },
+      },
     allowPositionals: true,
     strict: true,
   });
@@ -94,16 +96,15 @@ function pathOption(name: string, sub: string): string {
   return value;
 }
 
-/** Сборка над портами: хранилище, чтение и рабочие каталоги — один клиент
- *  S3 на команду; окружение читается в try — нет ключей, код 2. Сборка
- *  комплекта — с базовым комплектом base/kit/, когда он есть в рабочем
- *  каталоге: изменённое Изменение модели публикует накопительный комплект. */
-function kitExportFor(workDir: string): KitMemoryExport {
+/** Сборка данных комплекта над портом: только данные, без упаковки —
+ *  упаковку публикация берёт из S3. Базовый комплект base/kit/ — когда он
+ *  есть в рабочем каталоге: изменённое Изменение модели публикует
+ *  накопительный комплект. */
+function kitDataExportFor(workDir: string): KitDataExport {
   const absolute = resolve(forgeRoot, workDir);
   const baseKitDir = join(absolute, 'base', 'kit');
-  return createApplyDataKitMemoryExport({
+  return createApplyDataKitDataExport({
     resultDir: absolute,
-    liquibaseLibsDir: LIQUIBASE_LIBS_DIR,
     ...(existsSync(baseKitDir) ? { baseKitDir } : {}),
   });
 }
@@ -129,7 +130,9 @@ try {
       reader,
       workingCopies,
       filesSource,
-      kitExport: kitExportFor,
+      kitDataExport: kitDataExportFor,
+      packaging: new S3PackagingReader(s3),
+      sha256: (bytes) => createHash('sha256').update(bytes).digest('hex'),
     });
   }
 
@@ -140,6 +143,7 @@ try {
   switch (subcommand) {
     case 'open': {
       output = await new OpenChangeUseCase({ reader, workingCopies, changeIds }).execute({
+        project: requireOption('project', 'open'),
         model: requireOption('model', 'open'),
       });
       break;
@@ -168,13 +172,18 @@ try {
         changeIds,
         publish: publishUseCase(),
       }).execute({
+        project: requireOption('project', 'import'),
         model: requireOption('model', 'import'),
         from: pathOption('from', 'import'),
       });
       break;
     }
     default: {
-      output = await new SetupUseCase({ bucketSetup: new S3BucketSetup(s3) }).execute();
+      output = await new SetupUseCase({
+        bucketSetup: new S3BucketSetup(s3),
+        packaging: { read: () => readKitPackaging(LIQUIBASE_LIBS_DIR) },
+        packagingWriter: new S3PackagingWriter(s3),
+      }).execute();
       break;
     }
   }
@@ -190,7 +199,7 @@ try {
   if (error instanceof EnvironmentError) {
     process.stderr.write(`${error.message}\n`);
     process.exitCode = 2;
-  } else if (error instanceof Error && (error.message.startsWith('имя модели') || error.message.startsWith('идентификатор'))) {
+  } else if (error instanceof Error && (error.message.startsWith('имя модели') || error.message.startsWith('имя проекта') || error.message.startsWith('идентификатор'))) {
     process.stderr.write(`${error.message}\n`);
     process.exitCode = 2;
   } else {

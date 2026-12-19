@@ -61,8 +61,7 @@ export class ScaffoldWriter {
     await copyFile(join(SCAFFOLD_DIR, 'date.proto'), dateProto);
     created.push(DATE_PROTO);
 
-    const segments = scaffold.packageName.split('.').join('/');
-    const modelPath = `proto/${segments}/model.proto`;
+    const modelPath = scaffold.modelFilePath;
     const modelFile = join(this.projectDir, modelPath);
     await mkdir(dirname(modelFile), { recursive: true });
     await writeFile(modelFile, modelFileHeader(scaffold.packageName), 'utf8');

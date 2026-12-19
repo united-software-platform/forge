@@ -22,7 +22,9 @@ import { FsProjectStateReader } from '../../../src/data-model/data-modeling/infr
 
 // Временные проекты — внутри forge (git-ignored .tmp/): mise разрешает buf по cwd.
 const forgeRoot = resolve(import.meta.dirname, '../../..');
-const MODEL = 'proto/shop/orders/model.proto';
+const MODEL = 'proto/shop/orders/v1/orders.proto';
+const PKG = 'shop.orders.v1';
+const RECORD = '{"model":"orders","project":"shop","changeId":"test"}\n';
 
 const BUF_YAML = `version: v2
 modules:
@@ -47,12 +49,13 @@ interface Toolset {
 function toolset(project: string): Toolset {
   const validator = new DraftValidatorAdapter(project);
   const writer = new FileModelDraftWriter(project);
+  const stateReader = new FsProjectStateReader(project);
   const deps = { validator, writer };
   return {
-    init: new InitModelUseCase({ stateReader: new FsProjectStateReader(project), ...deps }),
-    addEntity: new AddEntityUseCase(deps),
+    init: new InitModelUseCase({ stateReader, ...deps }),
+    addEntity: new AddEntityUseCase({ ...deps, stateReader }),
     addAttribute: new AddAttributeUseCase(deps),
-    addEnum: new AddEnumUseCase(deps),
+    addEnum: new AddEnumUseCase({ ...deps, stateReader }),
     addEnumValue: new AddEnumValueUseCase(deps),
     check: new CheckModelUseCase({ validator }),
   };
@@ -61,6 +64,7 @@ function toolset(project: string): Toolset {
 async function tempProject(files: readonly { path: string; content: string }[] = []): Promise<string> {
   await mkdir(join(forgeRoot, '.tmp/commands'), { recursive: true });
   const dir = await mkdtemp(join(forgeRoot, '.tmp/commands', 'project-'));
+  await writeFile(join(dir, '.forge-work.json'), RECORD, 'utf8');
   for (const file of files) {
     await mkdir(join(dir, file.path, '..'), { recursive: true });
     await writeFile(join(dir, file.path), file.content, 'utf8');
@@ -74,7 +78,7 @@ function ok(output: CommandOutput): asserts output is { status: 'ok'; messages: 
 
 async function initShopOrders(project: string): Promise<Toolset> {
   const tools = toolset(project);
-  ok(await tools.init.execute({ packageName: 'shop.orders' }));
+  ok(await tools.init.execute());
   return tools;
 }
 
@@ -93,7 +97,7 @@ test('Сущность: сообщение-идентификатор и соо�
     [
       'syntax = "proto3";',
       '',
-      'package shop.orders;',
+      'package ' + PKG + ';',
       '',
       'message CustomerId {',
       '  string value = 1;',
@@ -175,7 +179,7 @@ test('расположение: Атрибут — в файл своей Сущ
   const orderProto = [
     'syntax = "proto3";',
     '',
-    'package shop.orders;',
+    'package ' + PKG + ';',
     '',
     'message OrderId {',
     '  string value = 1;',
@@ -190,7 +194,7 @@ test('расположение: Атрибут — в файл своей Сущ
   const modelProto = [
     'syntax = "proto3";',
     '',
-    'package shop.orders;',
+    'package ' + PKG + ';',
     '',
     'message CustomerId {',
     '  string value = 1;',
@@ -203,28 +207,28 @@ test('расположение: Атрибут — в файл своей Сущ
   ].join('\n');
   const project = await tempProject([
     { path: 'buf.yaml', content: BUF_YAML },
-    { path: 'proto/shop/orders/order.proto', content: orderProto },
-    { path: 'proto/shop/orders/model.proto', content: modelProto },
+    { path: 'proto/shop/orders/v1/order.proto', content: orderProto },
+    { path: 'proto/shop/orders/v1/orders.proto', content: modelProto },
   ]);
   const tools = toolset(project);
 
   ok(await tools.addAttribute.execute({ entityName: 'Order', attributeName: 'title', typeDesignation: 'string', optional: false }));
 
-  const order = await readFile(join(project, 'proto/shop/orders/order.proto'), 'utf8');
+  const order = await readFile(join(project, 'proto/shop/orders/v1/order.proto'), 'utf8');
   assert.match(order, /string title = 3;/);
   // Сценарий «Прочие файлы»: model.proto байт в байт прежний.
-  assert.equal(await readFile(join(project, 'proto/shop/orders/model.proto'), 'utf8'), modelProto);
+  assert.equal(await readFile(join(project, 'proto/shop/orders/v1/orders.proto'), 'utf8'), modelProto);
 });
 
-test('расположение: model.proto нет — создаётся в каталоге пакета', async () => {
+test('расположение: файла модели нет — создаётся в каталоге пакета', async () => {
   const project = await tempProject([
     { path: 'buf.yaml', content: BUF_YAML },
     {
-      path: 'proto/shop/orders/order.proto',
+      path: 'proto/shop/orders/v1/order.proto',
       content: [
         'syntax = "proto3";',
         '',
-        'package shop.orders;',
+        'package ' + PKG + ';',
         '',
         'message OrderId {',
         '  string value = 1;',
@@ -246,7 +250,7 @@ test('расположение: model.proto нет — создаётся в к�
     [
       'syntax = "proto3";',
       '',
-      'package shop.orders;',
+      'package ' + PKG + ';',
       '',
       'message CustomerId {',
       '  string value = 1;',
@@ -265,11 +269,11 @@ test('канонический вид: рукописная раскладка �
   const project = await tempProject([
     { path: 'buf.yaml', content: BUF_YAML },
     {
-      path: 'proto/shop/orders/order.proto',
+      path: 'proto/shop/orders/v1/order.proto',
       content: [
         'syntax   = "proto3";',
         '',
-        'package shop.orders;',
+        'package ' + PKG + ';',
         '',
         'message OrderId { string value = 1; }',
         '',
@@ -288,11 +292,11 @@ test('канонический вид: рукописная раскладка �
 
   // Сценарий «Рукописная раскладка»: файл приведён к каноническому виду.
   assert.equal(
-    await readFile(join(project, 'proto/shop/orders/order.proto'), 'utf8'),
+    await readFile(join(project, 'proto/shop/orders/v1/order.proto'), 'utf8'),
     [
       'syntax = "proto3";',
       '',
-      'package shop.orders;',
+      'package ' + PKG + ';',
       '',
       'message OrderId {',
       '  string value = 1;',

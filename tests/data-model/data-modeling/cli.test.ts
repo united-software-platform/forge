@@ -1,11 +1,12 @@
-// Задача 4.4: команда — прогон cli.ts процессом. Неизвестная команда
+// Задача 4.4 и 1.3: команда — прогон cli.ts процессом. Неизвестная команда
 // и неизвестный аргумент дают код 2; успех — код 0 и строку с файлом;
 // отказ — код 1 и причину в stderr; без buf в PATH — код 2 (D8, D12).
+// init — без аргумента пакета: идентичность из записи рабочего каталога.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 const forgeRoot = resolve(import.meta.dirname, '../../..');
@@ -33,7 +34,9 @@ function runCli(args: readonly string[], env: NodeJS.ProcessEnv = process.env): 
 
 async function tempProject(): Promise<string> {
   await mkdir(join(forgeRoot, '.tmp/cli'), { recursive: true });
-  return mkdtemp(join(forgeRoot, '.tmp/cli', 'project-'));
+  const dir = await mkdtemp(join(forgeRoot, '.tmp/cli', 'project-'));
+  await writeFile(join(dir, '.forge-work.json'), '{"model":"orders","project":"shop","changeId":"test"}\n', 'utf8');
+  return dir;
 }
 
 test.after(async () => {
@@ -58,13 +61,15 @@ test('неизвестная команда и неизвестный аргум
 test('успех даёт код 0 и строку с записанным файлом; отказ — код 1 и причину', async () => {
   const project = await tempProject();
 
-  const init = await runCli([project, 'init', 'shop.orders']);
+  const init = await runCli([project, 'init']);
   assert.equal(init.code, 0);
+  // Сценарий «Пространство имён»: файл модели — из записи shop + orders.
+  assert.match(init.stdout, /proto\/shop\/orders\/v1\/orders\.proto/);
 
   // Сценарий «Выполнено»: код 0, stdout называет записанный файл.
   const added = await runCli([project, 'add-entity', 'Customer']);
   assert.equal(added.code, 0);
-  assert.match(added.stdout, /proto\/shop\/orders\/model\.proto/);
+  assert.match(added.stdout, /proto\/shop\/orders\/v1\/orders\.proto/);
 
   // Сценарий «Отказ по аргументам»: код 1, причина в stderr.
   const refused = await runCli([project, 'add-attribute', 'Unknown', 'name:string']);
@@ -80,9 +85,24 @@ test('check в forge: пустой модуль — сообщение и код
 
 test('без buf в PATH — код 2', async () => {
   const project = await tempProject();
-  const init = await runCli([project, 'init', 'shop.orders']);
+  const init = await runCli([project, 'init']);
   assert.equal(init.code, 0);
   const result = await runCli([project, 'check'], { ...process.env, PATH: '/nonexistent-forge-cli' });
   assert.equal(result.code, 2);
   assert.match(result.stderr, /buf не найден/);
+});
+
+test('init с позиционным аргументом пакета — код 2; без записи — код 1', async () => {
+  const project = await tempProject();
+
+  // Аргумент пакета снят: пространство имён выводится из записи.
+  const withArg = await runCli([project, 'init', 'shop.orders']);
+  assert.equal(withArg.code, 2);
+  assert.match(withArg.stderr, /не принимает позиционных аргументов/);
+
+  // Сценарий «Записи нет»: без .forge-work.json — код 1 с подсказкой об open.
+  await rm(join(project, '.forge-work.json'), { force: true });
+  const noRecord = await runCli([project, 'init']);
+  assert.equal(noRecord.code, 1);
+  assert.match(noRecord.stderr, /\.forge-work\.json/);
 });

@@ -154,7 +154,7 @@ test('форма результата чтения: перечень файло�
   assert.equal(paths.includes('buf.yaml'), true, `файлы: ${paths.join(', ')}`);
   assert.equal(paths.includes('forge.yaml'), true, 'модуль целиком: конфигурация целей');
   assert.equal(paths.includes('vendor/googleapis/google/type/date.proto'), true, 'модуль целиком: vendor/');
-  assert.equal(paths.some((path) => path.startsWith('proto/') && path.endsWith('model.proto')), true);
+  assert.equal(paths.includes('proto/experience/example/v1/example.proto'), true, 'файл модели — по адресу пространства имён');
   for (const file of payload.files) {
     assert.match(file.sha256, /^[0-9a-f]{64}$/);
     assert.equal(file.size, Buffer.byteLength(file.content, 'utf8'));
@@ -247,7 +247,7 @@ test('model_versioning_open: настоящая команда без ключе
   const client = await connect();
   const response = (await client.callTool({
     name: 'model_versioning_open',
-    arguments: { model: 'kwork' },
+    arguments: { project: 'experience', model: 'kwork' },
   })) as ToolResponse;
   assert.equal(response.isError === true, false, 'не ошибка инструмента');
   const payload = response.structuredContent as {
@@ -256,7 +256,7 @@ test('model_versioning_open: настоящая команда без ключе
     stdout: string;
     stderr: string;
   };
-  assert.match(payload.command, /versioning\/cli\.ts open --model kwork/);
+  assert.match(payload.command, /versioning\/cli\.ts open --project experience --model kwork/);
   assert.equal(payload.exitCode, 2, `stdout: ${payload.stdout}`);
   assert.match(payload.stderr, /FORGE_S3_ACCESS_KEY не задана/);
   await client.close();

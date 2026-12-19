@@ -50,12 +50,14 @@ if (command === undefined || !COMMANDS.has(command)) {
 const projectDir = resolve(projectDirArg ?? '.');
 const validator = new DraftValidatorAdapter(projectDir);
 const writer = new FileModelDraftWriter(projectDir);
+const stateReader = new FsProjectStateReader(projectDir);
 const reporter = new StdoutReporter();
 const deps = { validator, writer };
 
 function positionalCount(name: string): number {
   switch (name) {
     case 'init':
+      return 0; // пространство имён — из записи рабочего каталога
     case 'add-entity':
       return 1;
     case 'add-attribute':
@@ -83,7 +85,7 @@ try {
 
 const wanted = positionalCount(command);
 if (wanted === 0 && args.positionals.length > 0) {
-  failUsage(`команда check не принимает позиционных аргументов, получено: ${args.positionals.join(' ')}`);
+  failUsage(`команда ${command} не принимает позиционных аргументов, получено: ${args.positionals.join(' ')}`);
 }
 if (wanted === 1 && args.positionals.length !== 1) {
   failUsage(`команда ${command} принимает ровно один аргумент, получено: ${args.positionals.length}`);
@@ -100,14 +102,10 @@ try {
   let output: CommandOutput;
   switch (command) {
     case 'init':
-      output = await new InitModelUseCase({
-        stateReader: new FsProjectStateReader(projectDir),
-        validator,
-        writer,
-      }).execute({ packageName: args.positionals[0] });
+      output = await new InitModelUseCase({ stateReader, validator, writer }).execute();
       break;
     case 'add-entity':
-      output = await new AddEntityUseCase(deps).execute({ entityName: args.positionals[0] });
+      output = await new AddEntityUseCase({ ...deps, stateReader }).execute({ entityName: args.positionals[0] });
       break;
     case 'add-attribute': {
       const [entityName, designation] = args.positionals;
@@ -124,7 +122,7 @@ try {
       break;
     }
     case 'add-enum':
-      output = await new AddEnumUseCase(deps).execute({
+      output = await new AddEnumUseCase({ ...deps, stateReader }).execute({
         enumName: args.positionals[0],
         values: args.positionals.slice(1),
       });

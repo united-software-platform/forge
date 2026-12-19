@@ -1,26 +1,28 @@
 // Сценарий «Опубликовать Изменение модели»: модуль модели рабочего каталога
-// и комплект Данных наката — сборкой «Наката» в память — записываются
-// как новая Версия модели; номер — следующий за последним опубликованным.
-// Повторная публикация того же Изменения модели возвращает прежнюю ссылку
-// и новой версии не создаёт [CLAR-008].
+// и данные комплекта — сборкой данных «Наката» — записываются как новая
+// Версия модели; упаковку сценарий не собирает — берёт действующую из S3
+// чтением kit/current.json и вписывает её записи в манифест комплекта
+// Версии модели. Номер — следующий за последним опубликованным. Повторная
+// публикация того же Изменения модели возвращает прежнюю ссылку и новой
+// версии не создаёт [CLAR-008].
 
 import type {
-  KitMemoryExport,
+  KitDataExport,
+  PackagingReader,
   VersioningReader,
   WorkingCopies,
   WorkingCopyRecord,
   WorkingFilesSource,
 } from './contracts.ts';
-import type { ModelStorage, Reference } from '../domain/versioning.ts';
-import { referenceOf } from '../domain/versioning.ts';
-import { missingPublishPart } from '../domain/versioning.ts';
+import type { ModelStorage, Reference, StoredFile } from '../domain/versioning.ts';
+import { ModelAddress, referenceOf, missingPublishPart } from '../domain/versioning.ts';
 
 export interface PublishVersionInput {
   readonly workDir: string;
 }
 
 export type PublishVersionOutput =
-  | { readonly status: 'published'; readonly model: string; readonly version: number; readonly reference: Reference }
+  | { readonly status: 'published'; readonly project: string; readonly model: string; readonly version: number; readonly reference: Reference }
   | { readonly status: 'refused'; readonly reason: string };
 
 export interface PublishVersionDeps {
@@ -28,9 +30,14 @@ export interface PublishVersionDeps {
   readonly reader: VersioningReader;
   readonly workingCopies: WorkingCopies;
   readonly filesSource: WorkingFilesSource;
-  /** Фабрика сборки комплекта в память — по фактическому рабочему каталогу:
+  /** Фабрика сборки данных комплекта — по фактическому рабочему каталогу:
    *  импорт создаёт каталог внутри сценария. */
-  readonly kitExport: (workDir: string) => KitMemoryExport;
+  readonly kitDataExport: (workDir: string) => KitDataExport;
+  /** Чтение действующей упаковки комплекта из S3. */
+  readonly packaging: PackagingReader;
+  /** Сумма байтов для записей манифеста комплекта — криптография живёт
+   *  в Инфраструктуре, Приложение берёт её портом. */
+  readonly sha256: (bytes: Uint8Array) => string;
 }
 
 export class PublishVersionUseCase {
@@ -50,19 +57,21 @@ export class PublishVersionUseCase {
     if (record.publishedVersion !== undefined && record.publishedSha256 !== undefined) {
       return {
         status: 'published',
+        project: record.project,
         model: record.model,
         version: record.publishedVersion,
-        reference: { model: record.model, version: record.publishedVersion, sha256: record.publishedSha256 },
+        reference: { project: record.project, model: record.model, version: record.publishedVersion, sha256: record.publishedSha256 },
       };
     }
 
-    const latest = await this.deps.reader.latestVersion(record.model);
+    const latest = await this.deps.reader.latestVersion(record.project, record.model);
     const version = latest === null ? 1 : latest.version + 1;
-    const versionRoot = `models/${record.model}/versions/${version}`;
+    const address = ModelAddress.from(record.project, record.model);
 
-    // Модуль модели рабочего каталога — в model/ версии.
+    // Модуль модели рабочего каталога — в model/ версии; файл модели —
+    // по адресу пространства имён записи рабочего каталога.
     const moduleFiles = await this.deps.filesSource.moduleModelFiles(input.workDir);
-    const missing = missingPublishPart(moduleFiles.map((file) => file.path));
+    const missing = missingPublishPart(record.project, record.model, moduleFiles.map((file) => file.path));
     if (missing !== undefined) {
       return { status: 'refused', reason: `для публикации нет ${missing}` };
     }
@@ -79,32 +88,52 @@ export class PublishVersionUseCase {
       };
     }
 
-    // Комплект Данных наката — сборкой «Наката» в память; изменённое
-    // Изменение модели собирает накопительный комплект: базовый комплект
-    // из base/kit/ переходит в него на прежних путях. Комплект раскладывается
-    // по местам: changeset — kit/changelogs/objects/** — в историю наката,
-    // прочее — в файлы Версии модели.
-    const kitExport = this.deps.kitExport(input.workDir);
-    const kitOutput = await kitExport.assemble({
-      origin: versionRoot,
+    // Данные комплекта — сборкой данных «Наката» без упаковки: локальные
+    // пакеты драйвера публикации не нужны. Изменённое Изменение модели
+    // собирает накопительные данные: базовый комплект из base/kit/ переходит
+    // в них на прежних путях. Упаковка — действующая из S3; не подготовлена —
+    // ошибка окружения с подсказкой (код 2).
+    const kitOutput = await this.deps.kitDataExport(input.workDir).execute({
       ...(record.baseVersion === undefined ? {} : { expectsBaseKit: true }),
     });
     if (kitOutput.status === 'incomplete') {
       return { status: 'refused', reason: `Данные наката неполны: нет ${kitOutput.missing}` };
     }
+    const packaging = await this.deps.packaging.readCurrent();
+    if (packaging === null) {
+      throw new Error('упаковка комплекта не подготовлена: в S3 нет kit/current.json; подготовка — mise run model-versioning-setup');
+    }
 
-    const kitFiles = kitExport.files().map((file) => ({ path: `kit/${file.path}`, bytes: file.bytes }));
+    // Манифест комплекта Версии модели: данные с суммами и упаковка
+    // описанием kit.json — команды наката и параметры потребителя те же;
+    // пишется в состояние apply-data/<номер>/ как kit-manifest.json.
+    const kitManifest = {
+      origin: address.root,
+      files: [
+        ...kitOutput.files.map((file) => ({ path: file.path, sha256: this.deps.sha256(file.bytes), size: file.bytes.length })),
+        ...packaging.description.files,
+      ],
+      applyCommands: packaging.description.applyCommands,
+      consumerParameters: packaging.description.consumerParameters,
+    };
+    const kitFiles: StoredFile[] = kitOutput.files.map((file) => ({ path: `kit/${file.path}`, bytes: file.bytes }));
     const published = await this.deps.storage.publishVersion({
+      project: record.project,
       model: record.model,
       version,
       history: kitFiles.filter((file) => file.path.startsWith('kit/changelogs/objects/')),
       files: [
         ...moduleFiles.map((file) => ({ path: `model/${file.path}`, bytes: file.bytes })),
         ...kitFiles.filter((file) => !file.path.startsWith('kit/changelogs/objects/')),
+        { path: 'kit/manifest.json', bytes: new TextEncoder().encode(`${JSON.stringify(kitManifest, null, 2)}\n`) },
       ],
+      packaging: {
+        sha256: packaging.sha256,
+        entries: packaging.description.files.map((file) => ({ path: `kit/${file.path}`, sha256: file.sha256, size: file.size })),
+      },
     });
     await this.deps.workingCopies.markPublished(input.workDir, version, published.manifestSha256);
 
-    return { status: 'published', model: record.model, version, reference: referenceOf(published) };
+    return { status: 'published', project: record.project, model: record.model, version, reference: referenceOf(published) };
   }
 }

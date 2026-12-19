@@ -96,7 +96,7 @@ description = "Операция «Версионирование» — хран�
 run = "FORGE_S3_ACCESS_KEY=\"${FORGE_S3_ACCESS_KEY:-$MINIO_ROOT_USER}\" FORGE_S3_SECRET_KEY=\"${FORGE_S3_SECRET_KEY:-$MINIO_ROOT_PASSWORD}\" node src/data-model/versioning/cli.ts"
 
 [tasks.model-versioning-setup]
-description = "Подготовить бакет S3 для Модели данных: создать, если нет (идемпотентно)"
+description = "Подготовить бакет S3 для Модели данных от ключей администратора: создать, если нет, поставить правило lifecycle черновиков (тег forge-kind=draft, семь дней) и записать упаковку комплекта под суммой описания kit.json (идемпотентно)"
 run = "FORGE_S3_ACCESS_KEY=\"${FORGE_S3_ACCESS_KEY:-$MINIO_ROOT_USER}\" FORGE_S3_SECRET_KEY=\"${FORGE_S3_SECRET_KEY:-$MINIO_ROOT_PASSWORD}\" node src/data-model/versioning/cli.ts setup"
 
 [tasks.model-versioning-import]

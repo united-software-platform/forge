@@ -11,9 +11,11 @@ export interface PreviousFileContent {
   readonly content?: string;
 }
 
-/** Модуль новой модели: переменная часть — только пакет. */
+/** Модуль новой модели: переменная часть — пространство имён записи. */
 export interface ModuleScaffold {
   readonly packageName: string;
+  /** Файл модели относительно проекта: proto/<проект>/<модель>/v1/<модель>.proto. */
+  readonly modelFilePath: string;
 }
 
 export interface ModelDraftWriter {

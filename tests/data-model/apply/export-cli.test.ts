@@ -12,7 +12,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readdir, readFile } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { KitDocument, KitDocumentFile } from '../../../src/data-model/apply/application/contracts.ts';
@@ -48,12 +48,21 @@ interface RunResult {
 function runCli(args: readonly string[], cwd = process.cwd()): Promise<RunResult> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [cli, ...args], { cwd });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', (c: Buffer) => (stdout += c));
-    child.stderr.on('data', (c: Buffer) => (stderr += c));
+    // Куски собираются буферами и декодируются один раз: кусок может
+    // разрезать многобайтный символ UTF-8 — поразрядное приращение строк
+    // дало бы замену и другие байты.
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    child.stdout.on('data', (c: Buffer) => stdoutChunks.push(c));
+    child.stderr.on('data', (c: Buffer) => stderrChunks.push(c));
     child.on('error', reject);
-    child.on('close', (code) => resolve({ code: code ?? -1, stdout, stderr }));
+    child.on('close', (code) =>
+      resolve({
+        code: code ?? -1,
+        stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+        stderr: Buffer.concat(stderrChunks).toString('utf8'),
+      }),
+    );
   });
 }
 
@@ -131,9 +140,14 @@ test('прежний вызов: вывод данных наката в apply-d
 });
 
 test('экспорт документом: код 0, документ равен комплекту в каталоге того же проекта', async () => {
+  // Собственная копия учебного проекта: параллельные тести регенерируют
+  // его apply-data/ с текущими отметками времени — две формы экспорта
+  // расходились бы на чужой записи.
+  const own = await mkdtemp(join(tmpdir(), 'forge-kit-cli-own-'));
+  await cp(project, own, { recursive: true });
   const dest = await mkdtemp(join(tmpdir(), 'forge-kit-cli-'));
-  const toDirectory = await runCli([project, 'export', '--dest', dest]);
-  const toStdout = await runCli([project, 'export', '--stdout']);
+  const toDirectory = await runCli([own, 'export', '--dest', dest]);
+  const toStdout = await runCli([own, 'export', '--stdout']);
   assert.equal(toDirectory.code, 0, toDirectory.stderr);
   assert.equal(toStdout.code, 0, toStdout.stderr);
   assert.equal(toStdout.stderr, '');

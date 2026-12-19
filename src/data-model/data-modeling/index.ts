@@ -13,7 +13,6 @@ export {
 export type {
   CommandOutput,
   Refusal,
-  InitModelInput,
   AddEntityInput,
   AddAttributeInput,
   AddEnumInput,
