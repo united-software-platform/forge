@@ -4,9 +4,10 @@
 // изменённое — и базовая Версия модели [CLAR-008].
 
 import type { ChangeIdGenerator, VersioningReader, WorkingCopies } from './contracts.ts';
-import { ChangeId, ModelName } from '../domain/versioning.ts';
+import { ChangeId, ModelAddress } from '../domain/versioning.ts';
 
 export interface OpenChangeInput {
+  readonly project: string;
   readonly model: string;
 }
 
@@ -15,6 +16,7 @@ export type OpenChangeOutput =
       readonly status: 'opened';
       readonly workDir: string;
       readonly changeId: string;
+      readonly project: string;
       readonly model: string;
       readonly kind: 'new' | 'changed';
       readonly baseVersion?: number;
@@ -39,24 +41,32 @@ export class OpenChangeUseCase {
   }
 
   async execute(input: OpenChangeInput): Promise<OpenChangeOutput> {
-    const model = ModelName.from(input.model);
+    const address = ModelAddress.from(input.project, input.model);
 
-    const latest = await this.deps.reader.latestVersion(model.value);
+    const latest = await this.deps.reader.latestVersion(address.project, address.model);
     const changeId = ChangeId.from(this.deps.changeIds.next());
 
     const { workDir } = await this.deps.workingCopies.create({
-      model: model.value,
+      project: address.project,
+      model: address.model,
       changeId: changeId.value,
       ...(latest === null ? {} : { baseVersion: latest.version }),
     });
 
     if (latest === null) {
-      return { status: 'opened', workDir, changeId: changeId.value, model: model.value, kind: 'new' };
+      return {
+        status: 'opened',
+        workDir,
+        changeId: changeId.value,
+        project: address.project,
+        model: address.model,
+        kind: 'new',
+      };
     }
 
     // Модуль модели базовой версии — в корень рабочего каталога: путь
     // области model/<файл> становится <файл>.
-    const baseFiles = await this.deps.reader.readVersionFiles(model.value, latest.version, 'model');
+    const baseFiles = await this.deps.reader.readVersionFiles(address.project, address.model, latest.version, 'model');
     if (baseFiles === null) {
       return {
         status: 'refused',
@@ -68,13 +78,13 @@ export class OpenChangeUseCase {
       baseFiles.map((file) => ({ path: file.path.slice('model/'.length), bytes: file.bytes })),
     );
 
-    // Комплект базовой Версии модели — в base/kit/: записи манифеста с путями
-    // kit/changelogs/, kit/opensearch/ и kit/opensearch-mapping/ читаются
-    // по ключам — changeset из истории наката, Index JSON и дополнения
-    // mapping из области Версии модели; драйвер, инструкция, сценарий
-    // и манифест не нужны — вывод читает сгенерированное, сборка копирует
-    // файлы, Накат применяет changelog и индексы.
-    const baseKitFiles = await this.deps.reader.readVersionFiles(model.value, latest.version, 'kit');
+    // Комплект базовой Версии модели — в base/kit/: записи манифеста
+    // раскладки 3 с путями kit/changelogs/, kit/opensearch/ и
+    // kit/opensearch-mapping/ читаются по ключам — changeset из истории
+    // наката, состояние из apply-data/<номер>/; упаковка не нужна — вывод
+    // читает сгенерированное, сборка копирует файлы, Накат применяет
+    // changelog и индексы.
+    const baseKitFiles = await this.deps.reader.readVersionFiles(address.project, address.model, latest.version, 'kit');
     if (baseKitFiles === null) {
       return {
         status: 'refused',
@@ -93,7 +103,8 @@ export class OpenChangeUseCase {
       status: 'opened',
       workDir,
       changeId: changeId.value,
-      model: model.value,
+      project: address.project,
+      model: address.model,
       kind: 'changed',
       baseVersion: latest.version,
       baseKitDir,

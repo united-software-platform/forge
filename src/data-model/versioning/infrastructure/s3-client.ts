@@ -1,23 +1,35 @@
 // Клиент S3 на fetch: пять операций — голова бакета, создать бакет, получить,
-// записать и удалить объект. Адресация ключей в пути запроса: /<бакет>/<ключ>;
-// подпись SigV4 — s3-signature.ts. Ошибки: 403 — доступ не выдан, недоступный
-// адрес и прочие ответы — ошибка окружения с причиной (код возврата 2).
+// записать и удалить объект — и конфигурация lifecycle бакета запросами
+// ?lifecycle. Адресация ключей в пути запроса: /<бакет>/<ключ>; подпись SigV4
+// — s3-signature.ts. Ошибки: 403 — доступ не выдан, недоступный адрес и
+// прочие ответы — ошибка окружения с причиной (код возврата 2).
 // Ключи доступа приходят только переменными окружения — не аргументами.
 
+import { createHash } from 'node:crypto';
 import { EnvironmentError } from '../../shared/index.ts';
-import { amzTimestamp, signS3Request } from './s3-signature.ts';
+import { amzTimestamp, signS3Request, uriEncodeOf } from './s3-signature.ts';
 
 /** Предел ожидания одного запроса к S3. */
 const DEFAULT_TIMEOUT_MS = 30_000;
 
 /** Пять операций хранилища: голова бакета, создать бакет, получить, записать
- *  и удалить объект — всё, что нужно операции; реализация — S3Client. */
+ *  и удалить объект — всё, что нужно операции; реализация — S3Client.
+ *  Теги записи — заголовок x-amz-tagging: по тегу forge-kind=draft бакет
+ *  очищает черновики правилом lifecycle. */
 export interface S3ObjectStore {
   headBucket(): Promise<boolean>;
   createBucket(): Promise<void>;
   getObject(key: string): Promise<Uint8Array | null>;
-  putObject(key: string, bytes: Uint8Array): Promise<void>;
+  putObject(key: string, bytes: Uint8Array, tags?: Readonly<Record<string, string>>): Promise<void>;
   deleteObject(key: string): Promise<void>;
+}
+
+/** Чтение и запись lifecycle-конфигурации бакета — запросы ?lifecycle;
+ *  нужны только подготовке бакета, поэтому контракт отделён от операций.
+ *  Отсутствие конфигурации — пустая строка, не ошибка. */
+export interface BucketLifecycle {
+  getLifecycle(): Promise<string>;
+  putLifecycle(xml: string): Promise<void>;
 }
 
 export interface S3ClientOptions {
@@ -32,7 +44,7 @@ export interface S3ClientOptions {
 }
 
 /** Клиент S3: операции без пакетов — fetch и подпись SigV4. */
-export class S3Client implements S3ObjectStore {
+export class S3Client implements S3ObjectStore, BucketLifecycle {
   private readonly options: S3ClientOptions;
   private readonly host: string;
   private readonly timeoutMs: number;
@@ -74,9 +86,13 @@ export class S3Client implements S3ObjectStore {
   }
 
   /** Запись объекта; ключи — сегменты строчных букв, цифр и дефисов
-   *  с косой чертой — кодирование пути не требуется. */
-  async putObject(key: string, bytes: Uint8Array): Promise<void> {
-    const response = await this.request('PUT', this.objectPath(key), bytes);
+   *  с косой чертой — кодирование пути не требуется. Теги — заголовок
+   *  x-amz-tagging, подписывается вместе с запросом. */
+  async putObject(key: string, bytes: Uint8Array, tags?: Readonly<Record<string, string>>): Promise<void> {
+    const tagHeader = tags === undefined ? undefined : Object.entries(tags).map(([name, value]) => `${uriEncodeOf(name)}=${uriEncodeOf(value)}`).join('&');
+    const response = await this.request('PUT', this.objectPath(key), bytes, {
+      ...(tagHeader === undefined ? {} : { extraHeaders: { 'x-amz-tagging': tagHeader } }),
+    });
     await this.requireOk(response, `запись ${key}`);
   }
 
@@ -89,6 +105,29 @@ export class S3Client implements S3ObjectStore {
     await this.requireOk(response, `удаление ${key}`);
   }
 
+  /** Конфигурация lifecycle бакета как XML; конфигурации нет — пустая
+   *  строка, не ошибка. */
+  async getLifecycle(): Promise<string> {
+    const response = await this.request('GET', `/${this.options.bucket}/`, EMPTY, { query: 'lifecycle' });
+    if (response.status === 404) {
+      return '';
+    }
+    await this.requireOk(response, 'чтение lifecycle');
+    return await response.text();
+  }
+
+  /** Запись конфигурации lifecycle бакета; тело — XML. Служба требует
+   *  Content-MD5 тела — заголовок подписывается вместе с запросом. */
+  async putLifecycle(xml: string): Promise<void> {
+    const bytes = textBytes(xml);
+    const contentMd5 = createHash('md5').update(bytes).digest('base64');
+    const response = await this.request('PUT', `/${this.options.bucket}/`, bytes, {
+      query: 'lifecycle',
+      extraHeaders: { 'content-md5': contentMd5 },
+    });
+    await this.requireOk(response, 'запись lifecycle');
+  }
+
   /** Путь объекта: /<бакет>/<ключ>. */
   private objectPath(key: string): string {
     return `/${this.options.bucket}/${key}`;
@@ -97,12 +136,18 @@ export class S3Client implements S3ObjectStore {
   /** Запрос с подписью и пределом ожидания; сеть недоступна — ошибка
    *  окружения с адресом. Соединения не держатся: Keep-Alive закрывается,
    *  чтобы серверы тестов завершались без ожидания. */
-  private async request(method: string, path: string, payload: Uint8Array): Promise<Response> {
+  private async request(
+    method: string,
+    path: string,
+    payload: Uint8Array,
+    extra?: { readonly query?: string; readonly extraHeaders?: Record<string, string> },
+  ): Promise<Response> {
     const amzDate = amzTimestamp((this.options.now ?? (() => new Date()))());
     const headers = signS3Request({
       method,
       host: this.host,
       path,
+      ...(extra?.query === undefined ? {} : { query: extra.query }),
       payload,
       amzDate,
       credentials: {
@@ -111,10 +156,12 @@ export class S3Client implements S3ObjectStore {
         region: this.options.region,
         service: 's3',
       },
+      ...(extra?.extraHeaders === undefined ? {} : { extraHeaders: extra.extraHeaders }),
     });
+    const url = `${this.options.endpoint}${path}${extra?.query === undefined ? '' : `?${extra.query}`}`;
     let response: Response;
     try {
-      response = await fetch(`${this.options.endpoint}${path}`, {
+      response = await fetch(url, {
         method,
         headers: { ...headers, connection: 'close' },
         body: method === 'PUT' ? payload : undefined,
@@ -144,3 +191,7 @@ export class S3Client implements S3ObjectStore {
 }
 
 const EMPTY = new Uint8Array(0);
+
+function textBytes(text: string): Uint8Array {
+  return new Uint8Array(Buffer.from(text, 'utf8'));
+}

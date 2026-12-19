@@ -87,9 +87,10 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as
 
 /** Имя модели в запусках теста и путь рабочего каталога из ответа открытия. */
 const MODEL = 'orders';
+const PROJECT = 'experience';
 const WORK_DIR = '.tmp/model-work/wo-1';
-/** Ссылка на Версию модели — из ответа публикации. */
-const REFERENCE = { model: MODEL, version: 1, sha256: 'a'.repeat(64) };
+/** Ссылка на Версию модели — из ответа публикации; называет проект. */
+const REFERENCE = { project: PROJECT, model: MODEL, version: 1, sha256: 'a'.repeat(64) };
 
 function sha256(content: string): string {
   return createHash('sha256').update(content, 'utf8').digest('hex');
@@ -142,6 +143,7 @@ function openAnswer(options: { kind?: 'new' | 'changed'; baseVersion?: number } 
     status: 'opened',
     workDir: WORK_DIR,
     changeId: 'wo-1',
+    project: PROJECT,
     model: MODEL,
     kind: options.kind ?? 'new',
     ...(options.baseVersion === undefined ? {} : { baseVersion: options.baseVersion }),
@@ -149,7 +151,7 @@ function openAnswer(options: { kind?: 'new' | 'changed'; baseVersion?: number } 
   return done(`${JSON.stringify(payload)}\n`);
 }
 
-const PUBLISH_LINE = `${JSON.stringify({ status: 'published', model: MODEL, version: REFERENCE.version, reference: REFERENCE })}\n`;
+const PUBLISH_LINE = `${JSON.stringify({ status: 'published', project: PROJECT, model: MODEL, version: REFERENCE.version, reference: REFERENCE })}\n`;
 
 /** Ответы Инструментов — все шаги проходят до принятия. */
 const toolAnswers: Record<string, () => ToolRun> = {
@@ -262,7 +264,7 @@ async function runWorkflow(options: RunOptions = {}): Promise<{ report: Workflow
   });
   const run = new AsyncFunction('args', 'world', 'artifact', 'agent', 'phase', 'log', 'report', script);
   const report = (await run(
-    { intent: 'Покупатель: имя.', model: MODEL, ...options.args },
+    { intent: 'Покупатель: имя.', model: MODEL, project: PROJECT, ...options.args },
     world,
     artifact,
     agent,
@@ -314,21 +316,23 @@ const ACCEPTED_SEQUENCE = [
 test('принято — публикация, очистки, доставка последним шагом; отчёт называет вид, версию и ссылку', async () => {
   const { report, harness } = await runWorkflow();
   assert.ok(report.conclusion.startsWith('Изменение модели принято.'), report.conclusion);
-  assert.match(report.conclusion, /Версия модели 1 опубликована в S3/);
-  assert.match(report.conclusion, /доставлены в models\/orders/);
-  assert.deepEqual(report.delivery, { destination: 'models/orders', delivered: true, model: 4, kit: 7, reason: '' });
+  assert.match(report.conclusion, /Версия модели experience\/orders\/1 опубликована в S3/);
+  assert.match(report.conclusion, /доставлены в models\/experience\/orders/);
+  assert.deepEqual(report.delivery, { destination: 'models/experience/orders', delivered: true, model: 4, kit: 7, reason: '' });
   assert.deepEqual(report.findings, []);
 
-  // Назначение по умолчанию — models/<model>; осматривается первым, до всякой работы.
+  // Каталог назначения по умолчанию — models/<project>/<model>; осматривается первым, до всякой работы.
   assert.deepEqual(callSequence(harness), ACCEPTED_SEQUENCE);
-  assert.deepEqual(harness.calls[0], { kind: 'inspect', destination: 'models/orders' });
+  assert.deepEqual(harness.calls[0], { kind: 'inspect', destination: 'models/experience/orders' });
   // Доставка — одна, по ссылке из ответа публикации; после неё ни одного Инструмента.
-  assert.deepEqual(deliveries(harness), [{ reference: REFERENCE, destination: 'models/orders' }]);
+  assert.deepEqual(deliveries(harness), [{ reference: REFERENCE, destination: 'models/experience/orders' }]);
   assert.equal(harness.calls.at(-1)?.kind, 'deliver', 'доставка — последний шаг запуска');
-  // Открытие — по имени модели; путь из ответа процесс передаёт всем Инструментам.
-  assert.deepEqual((harness.calls[2] as { args: unknown }).args, { model: MODEL });
+  // Открытие — с проектом-потребителем и именем модели; путь из ответа процесс
+  // передаёт всем Инструментам.
+  assert.deepEqual((harness.calls[2] as { args: unknown }).args, { project: PROJECT, model: MODEL });
   const projectArgs = harness.calls
     .filter((call): call is { kind: 'call'; tool: string; args: Record<string, unknown> } => call.kind === 'call')
+    .filter((call) => call.tool !== 'model_versioning_open')
     .filter((call) => typeof call.args.project === 'string')
     .map((call) => call.args.project);
   assert.ok(projectArgs.length >= 10, `ожиданы вызовы с project, собрано: ${projectArgs.length}`);
@@ -338,18 +342,18 @@ test('принято — публикация, очистки, доставка 
   assert.ok(report.verified.includes('Запись черновика после Сверки 1 — инструмент model_versioning_save: код 0'));
   assert.ok(report.verified.includes('Запись черновика после вывода Данных наката — инструмент model_versioning_save: код 0'));
   assert.ok(report.verified.includes('Публикация Версии модели — инструмент model_versioning_publish: код 0'));
-  assert.ok(report.verified.includes('Доставка в проект — мост deliver в models/orders: код 0'));
+  assert.ok(report.verified.includes('Доставка в проект — мост deliver в models/experience/orders: код 0'));
   assert.ok(report.notCovered.some((line) => line.startsWith('накат комплекта в настоящую базу данных — вне процесса')));
 
   // Отчёт называет модель, вид, базовую версию, публикацию и очистку рабочего каталога.
   const text = reportText(harness);
   assert.match(text, /# Изменение модели принято/);
   assert.match(text, /Модель: orders\. Изменение модели: wo-1 — вид новое, базовая Версия модели не задана\./);
-  assert.match(text, new RegExp(`Публикация: Версия модели 1 в S3; ссылка: \\{"model":"orders","version":1,"sha256":"${'a'.repeat(64)}"\\}\\.`));
+  assert.match(text, new RegExp(`Публикация: Версия модели 1 в S3; ссылка: \\{"project":"experience","model":"orders","version":1,"sha256":"${'a'.repeat(64)}"\\}\\.`));
   assert.match(text, new RegExp(`Рабочий каталог запуска: ${WORK_DIR.replaceAll('.', '\\.')} — убран\\.`));
-  assert.match(text, /Каталог назначения: models\/orders\./);
+  assert.match(text, /Каталог назначения: models\/experience\/orders\./);
   assert.deepEqual(harness.cards.filter((card) => card.path !== undefined), [
-    { id: 'kit', path: 'models/orders/kit/README.md' },
+    { id: 'kit', path: 'models/experience/orders/kit/README.md' },
   ]);
 });
 
@@ -374,6 +378,16 @@ test('вид и базовая Версия модели — из ответа �
   }
 });
 
+test('Имя проекта не задано — «Запуск не начался» с подсказкой аргумента, ни один Инструмент не вызван', async () => {
+  const { report, harness } = await runWorkflow({ args: { project: undefined } });
+  assert.ok(report.conclusion.startsWith('Запуск не начался:'), report.conclusion);
+  assert.match(report.conclusion, /не задано имя проекта — передайте аргумент project: проект-потребитель в адресе S3 models\/<project>\/<model>/);
+  assert.deepEqual(harness.calls, [], 'к мосту обращений нет');
+  assert.equal(report.delivery.delivered, false);
+  assert.equal(report.delivery.model, 0);
+  assert.equal(report.delivery.kit, 0);
+});
+
 test('открытие отказало — «Запуск не начался» с причиной, формирования нет, рабочий каталог не открывался', async () => {
   const { report, harness } = await runWorkflow({
     open: { exitCode: 2, stdout: '', stderr: 'FORGE_S3_ACCESS_KEY не задана: ключи доступа к S3 приходят переменной окружения\n' },
@@ -384,11 +398,11 @@ test('открытие отказало — «Запуск не начался»
   assert.ok(!callSequence(harness).includes('model_versioning_clean'), 'каталог не открывался — чистить нечего');
   assert.ok(!callSequence(harness).includes('model_check'), 'Инструменты формирования не вызывались');
   assert.match(reportText(harness), /# Запуск не начался/);
-  assert.deepEqual(report.delivery, { destination: 'models/orders', delivered: false, model: 0, kit: 0, reason: '' });
+  assert.deepEqual(report.delivery, { destination: 'models/experience/orders', delivered: false, model: 0, kit: 0, reason: '' });
 });
 
 test('назначение совпадает с рабочим каталогом или лежит внутри него — «Запуск не начался», каталог убран', async () => {
-  for (const destination of [WORK_DIR, `${WORK_DIR}/models`, `${WORK_DIR}/models/orders`]) {
+  for (const destination of [WORK_DIR, `${WORK_DIR}/models`, `${WORK_DIR}/models/experience/orders`]) {
     const { report, harness } = await runWorkflow({ args: { destination } });
     assert.ok(report.conclusion.startsWith('Запуск не начался:'), `${destination}: ${report.conclusion}`);
     assert.match(report.conclusion, /совпадает с рабочим каталогом запуска или лежит внутри него/);
@@ -465,10 +479,10 @@ test('доставка не удалась после публикации — �
   ]) {
     const { report, harness } = await runWorkflow({ deliver });
     assert.ok(report.conclusion.startsWith('Изменение модели не доведено.'), `код ${deliver.exitCode}: ${report.conclusion}`);
-    assert.match(report.conclusion, /Версия модели 1, — но комплект не доставлен в models\/orders/);
-    assert.match(report.conclusion, new RegExp(`по ссылке позже, без нового запуска: \\{"model":"orders","version":1,"sha256":"${'a'.repeat(64)}"\\}`));
+    assert.match(report.conclusion, /Версия модели 1, — но комплект не доставлен в models\/experience\/orders/);
+    assert.match(report.conclusion, new RegExp(`по ссылке позже, без нового запуска: \\{"project":"experience","model":"orders","version":1,"sha256":"${'a'.repeat(64)}"\\}`));
     assert.ok(report.verified.includes('Публикация Версии модели — инструмент model_versioning_publish: код 0'));
-    assert.ok(report.verified.includes(`Доставка в проект — мост deliver в models/orders: код ${deliver.exitCode}`));
+    assert.ok(report.verified.includes(`Доставка в проект — мост deliver в models/experience/orders: код ${deliver.exitCode}`));
     // Публикация и очистки — до доставки; доставка — последний шаг.
     const sequence = callSequence(harness);
     assert.deepEqual(sequence.slice(sequence.indexOf('model_versioning_publish')), [
@@ -477,7 +491,7 @@ test('доставка не удалась после публикации — �
       'model_versioning_clean',
       'deliver',
     ]);
-    assert.match(reportText(harness), new RegExp(`Публикация: Версия модели 1 в S3; ссылка: \\{"model":"orders","version":1,"sha256":"${'a'.repeat(64)}"\\}\\.`));
+    assert.match(reportText(harness), new RegExp(`Публикация: Версия модели 1 в S3; ссылка: \\{"project":"experience","model":"orders","version":1,"sha256":"${'a'.repeat(64)}"\\}\\.`));
     assert.equal(report.delivery.delivered, false);
     assert.deepEqual([report.delivery.model, report.delivery.kit], [0, 0]);
     assert.equal(harness.cards.some((card) => card.id === 'kit'), false, 'карточка инструкции не опубликована');
@@ -539,7 +553,7 @@ test('изменение отклонено — назначения не кас
   const { report, harness } = await runWorkflow({ verdict: 'rejected' });
   assert.ok(report.conclusion.startsWith('Изменение модели отклонено.'), report.conclusion);
   assert.deepEqual(deliveries(harness), []);
-  assert.deepEqual(report.delivery, { destination: 'models/orders', delivered: false, model: 0, kit: 0, reason: '' });
+  assert.deepEqual(report.delivery, { destination: 'models/experience/orders', delivered: false, model: 0, kit: 0, reason: '' });
   assert.equal(harness.cards.some((card) => card.id === 'kit'), false);
   // Проверочная база данных была тронута — обе очистки в конце запуска.
   const sequence = callSequence(harness);
@@ -557,7 +571,7 @@ test('очистка рабочего каталога не удалась — �
   assert.ok(report.conclusion.startsWith('Изменение модели принято.'), report.conclusion);
   assert.ok(report.notCovered.some((line) => line.startsWith('рабочий каталог запуска не убран')));
   assert.match(reportText(harness), new RegExp(`Рабочий каталог запуска: ${WORK_DIR.replaceAll('.', '\\.')} — не убран: причина — в разделе «Что не проверено»`));
-  assert.deepEqual(report.delivery, { destination: 'models/orders', delivered: true, model: 4, kit: 7, reason: '' });
+  assert.deepEqual(report.delivery, { destination: 'models/experience/orders', delivered: true, model: 4, kit: 7, reason: '' });
   assert.ok(harness.calls.some((call) => call.kind === 'call' && call.tool === 'model_versioning_clean'));
 });
 
@@ -581,13 +595,13 @@ test('назначение — корень модуля buf: «Запуск н�
   const moduleRoot = {
     exitCode: 4,
     stdout: '',
-    stderr: 'назначение не подходит для доставки:\n  - в назначении models/orders лежит buf.yaml — это корень модуля buf: вложенный модуль model/ попал бы в его сборку; задайте другой destination\n',
+    stderr: 'назначение не подходит для доставки:\n  - в назначении models/experience/orders лежит buf.yaml — это корень модуля buf: вложенный модуль model/ попал бы в его сборку; задайте другой destination\n',
   };
   const { report, harness } = await runWorkflow({ inspect: moduleRoot });
   assert.ok(report.conclusion.startsWith('Запуск не начался:'), report.conclusion);
-  assert.match(report.conclusion, /назначение не подходит для доставки:\n {2}- в назначении models\/orders лежит buf\.yaml — это корень модуля buf/);
-  assert.deepEqual(harness.calls, [{ kind: 'inspect', destination: 'models/orders' }], 'ни одного Инструмента, только осмотр назначения');
-  assert.deepEqual(report.delivery, { destination: 'models/orders', delivered: false, model: 0, kit: 0, reason: '' });
+  assert.match(report.conclusion, /назначение не подходит для доставки:\n {2}- в назначении models\/experience\/orders лежит buf\.yaml — это корень модуля buf/);
+  assert.deepEqual(harness.calls, [{ kind: 'inspect', destination: 'models/experience/orders' }], 'ни одного Инструмента, только осмотр назначения');
+  assert.deepEqual(report.delivery, { destination: 'models/experience/orders', delivered: false, model: 0, kit: 0, reason: '' });
 });
 
 test('заданное назначение — без пустых сегментов; ссылка идёт в доставку', async () => {

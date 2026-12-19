@@ -76,7 +76,7 @@ test('ожидаемый образ учебной модели для opensearc
 
 test('ключи словаря: построитель даёт те же ключи, что функции словаря', async () => {
   const model = await trainingModel();
-  const enumTypeNames = new Map([['forge.example.OrderStatus', 'order_status']]);
+  const enumTypeNames = new Map([['experience.example.v1.OrderStatus', 'order_status']]);
   const types: readonly AttributeType[] = model.entities
     .flatMap((entity) => entity.attributes.map((attribute) => attribute.type));
 

@@ -1,6 +1,7 @@
-// Задачи 2.1–2.2: правила имён и план правки — чистый код Домена, buf не нужен.
-// Сценарии требований «Имена» и «Имя пакета вне правил» дельты model-formation
-// и проверки плана: занятость, существование, тип в словаре, номера, пакеты.
+// Задачи 2.1–2.2 и 1.4: правила имён и план правки — чистый код Домена, buf
+// не нужен. Сценарии требований «Имена», «Имя пакета вне правил» и «Расположение
+// записи» дельты model-formation: занятость, существование, тип в словаре,
+// номера, пространство имён записи и пакеты.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -11,6 +12,7 @@ import {
   isReservedTypeName,
   isSnakeCase,
   isUpperSnakeCase,
+  ModuleNamespace,
 } from '../../../src/data-model/data-modeling/domain/names.ts';
 import {
   planAddAttribute,
@@ -71,15 +73,18 @@ test('имя пакета вне правил: дефис и пустые сег
 });
 
 // Фикстура: модуль с Customer (поля id=1, name=2, note=3), Order (id=1,
-// customer_id=2), перечислением OrderStatus (значения 0..2) в model.proto.
+// customer_id=2), перечислением OrderStatus (значения 0..2) в файле модели
+// пространства имён записи shop + orders.
 
-const PKG = 'shop.orders';
+const PKG = 'shop.orders.v1';
+const NS = ModuleNamespace.from('shop', 'orders');
+const MODEL_FILE_NAME = 'shop/orders/v1/orders.proto';
 
 function trainingSource(): ModelSource {
   return {
     files: [
       {
-        name: 'shop/orders/model.proto',
+        name: MODEL_FILE_NAME,
         package: PKG,
         messages: [
           {
@@ -126,9 +131,9 @@ function modelOf(source: ModelSource): DomainModel {
 }
 
 test('план add-entity: новая Сущность в существующий model.proto', () => {
-  const result = planAddEntity(modelOf(trainingSource()), trainingSource(), 'Invoice');
+  const result = planAddEntity(modelOf(trainingSource()), trainingSource(), 'Invoice', NS);
   assert.deepEqual(result, {
-    plan: { kind: 'add-entity', file: 'proto/shop/orders/model.proto', createFile: false, entityName: 'Invoice' },
+    plan: { kind: 'add-entity', file: 'proto/shop/orders/v1/orders.proto', createFile: false, entityName: 'Invoice' },
   });
 });
 
@@ -136,13 +141,13 @@ test('план add-entity: имя занято сообщением, переч�
   const source = trainingSource();
   const model = modelOf(source);
 
-  assert.ok('violations' in planAddEntity(model, source, 'Customer'));
-  assert.ok('violations' in planAddEntity(model, source, 'OrderStatus'));
+  assert.ok('violations' in planAddEntity(model, source, 'Customer', NS));
+  assert.ok('violations' in planAddEntity(model, source, 'OrderStatus', NS));
   // Сценарий «Идентификатор уже есть»: CustomerId есть, Customer тоже —
   // занятость сообщения перекрывает; отдельно — сообщение без Сущности.
   const onlyId: ModelSource = {
     files: [{
-      name: 'shop/orders/model.proto', package: PKG,
+      name: MODEL_FILE_NAME, package: PKG,
       messages: [{
         name: 'InvoiceId', fullName: `${PKG}.InvoiceId`, line: 1,
         fields: [{ name: 'value', number: 1, label: 'LABEL_OPTIONAL', type: 'TYPE_STRING', inOneof: false, line: 2 }],
@@ -150,15 +155,15 @@ test('план add-entity: имя занято сообщением, переч�
       enums: [],
     }],
   };
-  const refused = planAddEntity(modelOf(onlyId), onlyId, 'Invoice');
+  const refused = planAddEntity(modelOf(onlyId), onlyId, 'Invoice', NS);
   assert.ok('violations' in refused);
   assert.match(refused.violations.join('; '), /InvoiceId уже есть/);
 });
 
-test('план add-entity: model.proto нет — создаётся с единственным пакетом', () => {
+test('план add-entity: файла модели нет — создаётся с пакетом пространства имён', () => {
   const source: ModelSource = {
     files: [{
-      name: 'shop/orders/order.proto', package: PKG,
+      name: 'shop/orders/v1/order.proto', package: PKG,
       messages: [
         {
           name: 'OrderId', fullName: `${PKG}.OrderId`, line: 3,
@@ -174,9 +179,9 @@ test('план add-entity: model.proto нет — создаётся с един
       enums: [],
     }],
   };
-  const result = planAddEntity(modelOf(source), source, 'Customer');
+  const result = planAddEntity(modelOf(source), source, 'Customer', NS);
   assert.deepEqual(result, {
-    plan: { kind: 'add-entity', file: 'proto/shop/orders/model.proto', createFile: true, packageName: PKG, entityName: 'Customer' },
+    plan: { kind: 'add-entity', file: 'proto/shop/orders/v1/orders.proto', createFile: true, packageName: PKG, entityName: 'Customer' },
   });
 });
 
@@ -184,7 +189,7 @@ test('план add-entity: несколько пакетов — отказ', ()
   const source: ModelSource = {
     files: [
       {
-        name: 'shop/orders/order.proto', package: PKG,
+        name: 'shop/orders/v1/order.proto', package: PKG,
         messages: [
           {
             name: 'OrderId', fullName: `${PKG}.OrderId`, line: 3,
@@ -202,9 +207,26 @@ test('план add-entity: несколько пакетов — отказ', ()
       { name: 'other/pkg/other.proto', package: 'other.pkg', messages: [], enums: [] },
     ],
   };
-  const refused = planAddEntity(modelOf(source), source, 'Invoice');
+  const refused = planAddEntity(modelOf(source), source, 'Invoice', NS);
   assert.ok('violations' in refused);
   assert.match(refused.violations.join('; '), /несколько пакетов/);
+});
+
+test('план add-entity: пакет вне пространства имён записи — отказ', () => {
+  // Сценарий «Пакет вне пространства имён»: файлы объявляют forge.experience,
+  // запись задаёт shop.orders.v1 — файл модели не создаётся, названы оба пакета.
+  const source: ModelSource = {
+    files: [
+      {
+        name: 'forge/experience/model.proto', package: 'forge.experience',
+        messages: [], enums: [],
+      },
+    ],
+  };
+
+  const refused = planAddEntity(modelOf(source), source, 'Customer', NS);
+  assert.ok('violations' in refused);
+  assert.match(refused.violations.join('; '), /forge\.experience.*shop\.orders\.v1/);
 });
 
 test('план add-attribute: следующий номер и обозначения типов', () => {
@@ -214,7 +236,7 @@ test('план add-attribute: следующий номер и обозначе�
   const scalar = planAddAttribute(model, source, 'Customer', 'birth_date', 'string', false);
   assert.deepEqual(scalar, {
     plan: {
-      kind: 'add-attribute', file: 'proto/shop/orders/model.proto', entityName: 'Customer',
+      kind: 'add-attribute', file: 'proto/shop/orders/v1/orders.proto', entityName: 'Customer',
       attributeName: 'birth_date', attributeType: { kind: 'scalar', scalar: 'string' },
       optional: false, number: 4,
     },
@@ -274,10 +296,10 @@ test('план add-attribute: отказы по имени, занятости, 
 
 test('план add-enum: нулевое значение, префикс и номера с единицы', () => {
   const source = trainingSource();
-  const result = planAddEnum(modelOf(source), source, 'PaymentKind', ['CARD', 'CASH']);
+  const result = planAddEnum(modelOf(source), source, 'PaymentKind', ['CARD', 'CASH'], NS);
   assert.deepEqual(result, {
     plan: {
-      kind: 'add-enum', file: 'proto/shop/orders/model.proto', createFile: false,
+      kind: 'add-enum', file: 'proto/shop/orders/v1/orders.proto', createFile: false,
       enumName: 'PaymentKind',
       values: [
         { name: 'PAYMENT_KIND_UNSPECIFIED', number: 0 },
@@ -292,19 +314,19 @@ test('план add-enum: занятость, префикс в значении 
   const source = trainingSource();
   const model = modelOf(source);
 
-  const occupied = planAddEnum(model, source, 'OrderStatus', ['NEW']);
+  const occupied = planAddEnum(model, source, 'OrderStatus', ['NEW'], NS);
   assert.ok('violations' in occupied);
   assert.match(occupied.violations.join('; '), /занято перечислением/);
-  const occupiedByMessage = planAddEnum(model, source, 'Customer', ['NEW']);
+  const occupiedByMessage = planAddEnum(model, source, 'Customer', ['NEW'], NS);
   assert.ok('violations' in occupiedByMessage);
   assert.match(occupiedByMessage.violations.join('; '), /занято сообщением/);
 
   // Сценарий «Значение с префиксом»: ORDER_STATUS_NEW — префикс добавляет Инструмент.
-  const prefixed = planAddEnum(model, source, 'OrderStatus2', ['ORDER_STATUS2_NEW']);
+  const prefixed = planAddEnum(model, source, 'OrderStatus2', ['ORDER_STATUS2_NEW'], NS);
   assert.ok('violations' in prefixed);
   assert.match(prefixed.violations.join('; '), /префикс ORDER_STATUS2_ добавляет Инструмент/);
 
-  const duplicate = planAddEnum(model, source, 'PaymentKind', ['CARD', 'CARD']);
+  const duplicate = planAddEnum(model, source, 'PaymentKind', ['CARD', 'CARD'], NS);
   assert.ok('violations' in duplicate);
   assert.match(duplicate.violations.join('; '), /передано дважды/);
 });
@@ -316,7 +338,7 @@ test('план add-enum-value: следующий номер и отказы', (
   const result = planAddEnumValue(model, source, 'OrderStatus', 'CANCELLED');
   assert.deepEqual(result, {
     plan: {
-      kind: 'add-enum-value', file: 'proto/shop/orders/model.proto', enumName: 'OrderStatus',
+      kind: 'add-enum-value', file: 'proto/shop/orders/v1/orders.proto', enumName: 'OrderStatus',
       valueName: 'ORDER_STATUS_CANCELLED', number: 3,
     },
   });

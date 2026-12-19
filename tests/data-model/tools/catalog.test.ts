@@ -53,16 +53,23 @@ test('пустой перечень значений перечисления о
 });
 
 test('построители собирают команды таблицы дословно', () => {
-  assert.deepEqual(parse('model_init', { project: 'models/kwork', package: 'kwork.orders' }), {
+  // Задача 9.1 изменения s3-layout-3: init — без аргумента пакета, открытие —
+  // с проектом-потребителем.
+  assert.deepEqual(parse('model_init', { project: 'models/kwork' }), {
     kind: 'command',
     command: {
       script: 'src/data-model/data-modeling/cli.ts',
-      args: ['models/kwork', 'init', 'kwork.orders'],
+      args: ['models/kwork', 'init'],
       timeoutMs: 120_000,
     },
     insecureTls: false,
     paths: ['models/kwork'],
   });
+  const withPackage = parse('model_init', { project: 'models/kwork', package: 'kwork.orders' });
+  assert.equal(withPackage.kind, 'invalid', 'аргумент пакета вне схемы');
+  if (withPackage.kind === 'invalid') {
+    assert.match(withPackage.reason, /package/);
+  }
 
   assert.deepEqual(
     parse('model_add_attribute', {
@@ -217,11 +224,11 @@ test('построители собирают команды таблицы до
 
   // Задача 5.1 изменения model-versioning: по инструменту на подкоманду
   // процесса; пути save, publish и clean — под правилом корня.
-  assert.deepEqual(parse('model_versioning_open', { model: 'kwork' }), {
+  assert.deepEqual(parse('model_versioning_open', { project: 'experience', model: 'kwork' }), {
     kind: 'command',
     command: {
       script: 'src/data-model/versioning/cli.ts',
-      args: ['open', '--model', 'kwork'],
+      args: ['open', '--project', 'experience', '--model', 'kwork'],
       timeoutMs: 120_000,
     },
     insecureTls: false,

@@ -87,6 +87,32 @@ export interface KitContents {
   readonly baseKitFiles?: readonly KitFile[];
 }
 
+/** Файлы данных комплекта: Данные наката каталога результата и — с базовым
+ *  комплектом — его файлы; упаковки здесь нет — её публикация берёт из S3. */
+export interface KitDataLayout {
+  readonly dataFiles: readonly KitFile[];
+  readonly baseKitFiles?: readonly KitFile[];
+}
+
+/** Порт источника данных комплекта: прочитать файлы Данных наката — без
+ *  упаковки, локальные пакеты драйвера не нужны. */
+export interface KitDataSource {
+  read(): Promise<KitDataLayout>;
+}
+
+/** Порт сборки данных комплекта: слияние с базовым комплектом и корневой
+ *  changelog — без упаковки и манифеста. */
+export interface KitDataAssembler {
+  assemble(contents: KitDataLayout): readonly KitFile[];
+}
+
+/** Упаковка комплекта: файлы упаковки — README.md, apply.sh, kit.json
+ *  и liquibase_libs/** — и сумма описания kit.json, именующая каталог. */
+export interface KitPackaging {
+  readonly files: readonly KitFile[];
+  readonly sha256: string;
+}
+
 /** Запись манифеста: путь файла внутри комплекта, контрольная сумма и размер. */
 export interface KitManifestEntry {
   readonly path: string;

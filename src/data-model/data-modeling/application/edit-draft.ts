@@ -21,7 +21,7 @@ import {
   planAddEnum,
   planAddEnumValue,
 } from '../domain/plan.ts';
-import { isPackageName } from '../domain/names.ts';
+import { ModuleNamespace } from '../domain/names.ts';
 import type {
   AddAttributeInput,
   AddEntityInput,
@@ -31,7 +31,7 @@ import type {
   CommandOutput,
   DraftCheckResult,
   DraftValidator,
-  InitModelInput,
+  ProjectState,
   ProjectStateReader,
   Refusal,
 } from './contracts.ts';
@@ -115,6 +115,27 @@ function describeAddEnumValue(plan: AddEnumValuePlan): readonly string[] {
   return [`записан ${plan.file}: ${plan.enumName}.${plan.valueName} — номер ${plan.number}`];
 }
 
+/** Идентичность модуля: запись рабочего каталога есть — пространство имён;
+ *  записи нет или имя вне правила — отказ с подсказкой об open. */
+type ModuleIdentity =
+  | { readonly namespace: ModuleNamespace }
+  | { readonly refused: ReturnType<typeof refusedOfReasons> };
+
+function moduleIdentityOf(state: ProjectState): ModuleIdentity {
+  if (state.identity === undefined) {
+    return {
+      refused: refusedOfReasons([
+        'нет записи рабочего каталога .forge-work.json — выполните команду open операции «Версионирование» и повторите',
+      ]),
+    };
+  }
+  try {
+    return { namespace: ModuleNamespace.from(state.identity.project, state.identity.model) };
+  } catch (error) {
+    return { refused: refusedOfReasons([error instanceof Error ? error.message : String(error)]) };
+  }
+}
+
 export class InitModelUseCase {
   private readonly stateReader: ProjectStateReader;
   private readonly ports: EditDraftPorts;
@@ -128,17 +149,21 @@ export class InitModelUseCase {
     this.ports = { validator: deps.validator, writer: deps.writer };
   }
 
-  async execute(input: InitModelInput): Promise<CommandOutput> {
-    if (!isPackageName(input.packageName)) {
-      return refusedOfReasons([`имя пакета вне правил: ${input.packageName} (допустимы строчные сегменты через точку)`]);
+  async execute(): Promise<CommandOutput> {
+    const state = await this.stateReader.read();
+    const identity = moduleIdentityOf(state);
+    if ('refused' in identity) {
+      return identity.refused;
     }
 
-    const state = await this.stateReader.read();
     if (state.hasBufYaml || state.hasProtoDir) {
       return refusedOfReasons(['модуль уже есть: найден buf.yaml или каталог proto/ — init работает только в проекте без модуля']);
     }
 
-    const created = await this.ports.writer.createModule({ packageName: input.packageName });
+    const created = await this.ports.writer.createModule({
+      packageName: identity.namespace.packageName,
+      modelFilePath: identity.namespace.modelFilePath,
+    });
 
     const after = await this.ports.validator.check();
     if (after.kind === 'invalid') {
@@ -152,16 +177,22 @@ export class InitModelUseCase {
 
 export class AddEntityUseCase {
   private readonly ports: EditDraftPorts;
+  private readonly stateReader: ProjectStateReader;
 
-  constructor(deps: EditDraftPorts) {
-    this.ports = deps;
+  constructor(deps: EditDraftPorts & { readonly stateReader: ProjectStateReader }) {
+    this.ports = { validator: deps.validator, writer: deps.writer };
+    this.stateReader = deps.stateReader;
   }
 
   async execute(input: AddEntityInput): Promise<CommandOutput> {
+    const identity = moduleIdentityOf(await this.stateReader.read());
+    if ('refused' in identity) {
+      return identity.refused;
+    }
     return editDraft(
       this.ports,
       input,
-      (model, source, i) => planAddEntity(model, source, i.entityName),
+      (model, source, i) => planAddEntity(model, source, i.entityName, identity.namespace),
       describeAddEntity,
     );
   }
@@ -187,16 +218,22 @@ export class AddAttributeUseCase {
 
 export class AddEnumUseCase {
   private readonly ports: EditDraftPorts;
+  private readonly stateReader: ProjectStateReader;
 
-  constructor(deps: EditDraftPorts) {
-    this.ports = deps;
+  constructor(deps: EditDraftPorts & { readonly stateReader: ProjectStateReader }) {
+    this.ports = { validator: deps.validator, writer: deps.writer };
+    this.stateReader = deps.stateReader;
   }
 
   async execute(input: AddEnumInput): Promise<CommandOutput> {
+    const identity = moduleIdentityOf(await this.stateReader.read());
+    if ('refused' in identity) {
+      return identity.refused;
+    }
     return editDraft(
       this.ports,
       input,
-      (model, source, i) => planAddEnum(model, source, i.enumName, i.values),
+      (model, source, i) => planAddEnum(model, source, i.enumName, i.values, identity.namespace),
       describeAddEnum,
     );
   }

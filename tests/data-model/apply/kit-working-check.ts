@@ -9,8 +9,9 @@
 // с переименованными под уникальные имена Index JSON накатывается без
 // KIT_OPENSEARCH_PREFIX — созданные индексы без префикса убираются; неверные
 // учётные данные PostgreSQL — код 1 с пояснением о пустых целях, в базе ничего
-// не применено; пароль аргументом — код 2 и ничего не применено. Прогон
-// убирает за собой созданное.
+// не применено; пароль аргументом — код 2 и ничего не применено; упаковка
+// комплектов двух моделей равна байт-в-байт, происхождение называет
+// манифест, не инструкция. Прогон убирает за собой созданное.
 
 import { spawn } from 'node:child_process';
 import { chmod, cp, mkdtemp, readdir, readFile, rename, rm } from 'node:fs/promises';
@@ -378,6 +379,30 @@ async function main(): Promise<void> {
   const deltaChangesetCount = await kitChangesetCount(deltaKitDir);
   const deltaIndexBases = await kitIndexBases(deltaKitDir);
 
+  // 12в. Упаковка не зависит от модели: комплекты двух моделей несут одни
+  // и те же README.md, apply.sh и liquibase_libs/ байт-в-байт; происхождение
+  // называет манифест, не инструкция.
+  const packagingPaths = [
+    'README.md',
+    'apply.sh',
+    ...(await readdir(join(kitDir, 'liquibase_libs'))).map((name) => `liquibase_libs/${name}`),
+  ];
+  for (const packagingPath of packagingPaths) {
+    const baseKitFile = await readFile(join(kitDir, packagingPath));
+    const deltaKitFile = await readFile(join(deltaKitDir, packagingPath));
+    if (!baseKitFile.equals(deltaKitFile)) {
+      fail(`упаковка различается между моделями: ${packagingPath}`);
+    }
+  }
+  const kitReadme = await readFile(join(kitDir, 'README.md'), 'utf8');
+  if (/Происхождение/.test(kitReadme)) {
+    fail('инструкция комплекта называет происхождение — упаковка зависит от модели');
+  }
+  const kitManifest = JSON.parse(await readFile(join(kitDir, 'manifest.json'), 'utf8')) as { origin?: string };
+  if (typeof kitManifest.origin !== 'string' || kitManifest.origin === '') {
+    fail('манифест комплекта не называет происхождение');
+  }
+
   // 12а. Цели предыдущей Версии модели: накат комплекта Версии 1, строка
   // данных, затем комплект с дополнениями — только дополнения и применяются.
   await maintenanceQuery(`CREATE DATABASE ${DATABASE_NAME}`);
@@ -504,7 +529,7 @@ async function main(): Promise<void> {
   await rm(deltaExported, { recursive: true, force: true });
 
   console.log(
-    `Проверка «рабочая» комплекта пройдена: apply.sh накатил ${changesetCount} changeset и ${indexNames.length} индексов из копии вне forge, заранее существовавший индекс пропущен с прежним идентификатором, повторный запуск — код 0 без новых строк databasechangelog, накат без префикса создал и убрал индексы, неверные учётные данные — код 1 с пояснением о пустых целях, Сверка 3 по обеим целям — код 0, пароль аргументом отклонён, созданное удалено. Комплект с дополнениями (${deltaFileCount} файлов) накатился на цели предыдущей Версии модели — строка данных на месте, прежние индексы не пересозданы, mapping получил новое поле — и на чистые цели, повторный запуск — код 0.`,
+    `Проверка «рабочая» комплекта пройдена: apply.sh накатил ${changesetCount} changeset и ${indexNames.length} индексов из копии вне forge, заранее существовавший индекс пропущен с прежним идентификатором, повторный запуск — код 0 без новых строк databasechangelog, накат без префикса создал и убрал индексы, неверные учётные данные — код 1 с пояснением о пустых целях, Сверка 3 по обеим целям — код 0, пароль аргументом отклонён, созданное удалено. Упаковка комплектов двух моделей равна байт-в-байт, происхождение называет манифест, не инструкция. Комплект с дополнениями (${deltaFileCount} файлов) накатился на цели предыдущей Версии модели — строка данных на месте, прежние индексы не пересозданы, mapping получил новое поле — и на чистые цели, повторный запуск — код 0.`,
   );
 }
 

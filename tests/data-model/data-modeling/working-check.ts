@@ -20,7 +20,10 @@ const forgeRoot = resolve(import.meta.dirname, '../../..');
 const expectedDir = join(forgeRoot, 'tests/support/project/expected');
 const DATABASE_NAME = 'forge_form_check_pg';
 const INDEX_PREFIX = 'forge_form_check_';
-const PACKAGE = 'forge.example';
+const RECORD_PROJECT = 'forge';
+const RECORD_MODEL = 'example';
+// Пространство имён записи: пакет forge.example.v1,
+// файл proto/forge/example/v1/example.proto.
 
 // Служба OpenSearch отвечает по HTTPS с самоподписанным сертификатом:
 // проверка локальная, валидацию сертификата в её процессе отключаем.
@@ -68,7 +71,7 @@ function runTool(script: string, args: readonly string[]): Promise<RunResult> {
 
 /** Последовательность команд, воспроизводящая модель учебного проекта. */
 const COMMANDS: readonly (readonly string[])[] = [
-  ['init', PACKAGE],
+  ['init'],
   ['add-enum', 'OrderStatus', 'NEW', 'PAID'],
   ['add-entity', 'Customer'],
   ['add-entity', 'Order'],
@@ -81,7 +84,18 @@ const COMMANDS: readonly (readonly string[])[] = [
   ['add-attribute', 'Order', 'created_at:Timestamp'],
 ];
 
+/** Запись рабочего каталога — идентичность модуля для init. */
+async function writeRecord(project: string): Promise<void> {
+  const { writeFile } = await import('node:fs/promises');
+  await writeFile(
+    join(project, '.forge-work.json'),
+    `${JSON.stringify({ project: RECORD_PROJECT, model: RECORD_MODEL, changeId: 'form-check' })}\n`,
+    'utf8',
+  );
+}
+
 async function buildTrainingModel(project: string): Promise<void> {
+  await writeRecord(project);
   for (const args of COMMANDS) {
     const result = await runForm(project, args);
     if (result.code !== 0) {
