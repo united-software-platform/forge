@@ -1,6 +1,10 @@
 // Задачи 3.1–3.4: словарь типов и неподдерживаемые элементы, идентификатор,
 // ссылка и охват Сущностей, имена и обязательность, нулевое значение enum,
 // Нарушения со стабильным порядком.
+// Задача 3.1 изменения apply-data-per-project: короткие имена Сущностей
+// и перечислений уникальны во всех пакетах модуля — повтор имени в другом
+// пакете называет файлы и строки обоих объявлений; модуль одного пакета —
+// без нарушений.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -68,6 +72,49 @@ function source(messages: SourceMessage[], enums: SourceEnum[] = []): ModelSourc
 
 function modelOf(messages: SourceMessage[], enums: SourceEnum[] = []) {
   return buildModel(source(messages, enums));
+}
+
+/** Сущность в другом пакете модуля: файл по адресу пакета. */
+function entityIn(pkg: string, fileName: string, name: string, line: number): SourceFile {
+  return {
+    name: fileName,
+    package: pkg,
+    messages: [
+      {
+        name: `${name}Id`,
+        fullName: `${pkg}.${name}Id`,
+        line: line - 1,
+        fields: [field('value')],
+      },
+      {
+        name,
+        fullName: `${pkg}.${name}`,
+        line,
+        fields: [field('id', { type: 'TYPE_MESSAGE', typeName: `.${pkg}.${name}Id`, line })],
+      },
+    ],
+    enums: [],
+  };
+}
+
+/** Перечисление в другом пакете модуля. */
+function enumIn(pkg: string, fileName: string, name: string, line: number): SourceFile {
+  return {
+    name: fileName,
+    package: pkg,
+    messages: [],
+    enums: [
+      {
+        name,
+        fullName: `${pkg}.${name}`,
+        line,
+        values: [
+          { name: `${name.toUpperCase()}_UNSPECIFIED`, number: 0 },
+          { name: `${name.toUpperCase()}_ONE`, number: 1 },
+        ],
+      },
+    ],
+  };
 }
 
 test('словарь закрыт: uint32, sint32, sfixed32 — нарушение', () => {
@@ -206,4 +253,67 @@ test('нарушения собираются все, в стабильном п
     ],
   );
   assert.deepEqual(first.violations, second.violations, 'порядок повторяется от запуска к запуску');
+});
+
+test('повтор имени Сущности в двух пакетах — нарушение с файлами и строками обоих', () => {
+  const { violations } = buildModel({
+    files: [
+      entityIn('experience.orders', 'experience/orders/v1/orders.proto', 'User', 7),
+      entityIn('experience.user', 'experience/user/v1/user.proto', 'User', 9),
+    ],
+  });
+  assert.equal(violations.length, 1);
+  const violation = violations[0];
+  assert.equal(violation.file, 'experience/user/v1/user.proto', 'нарушение стоит на втором объявлении');
+  assert.equal(violation.line, 9);
+  assert.match(violation.message, /Имя элемента схемы User занято: Сущность уже объявлена в experience\/orders\/v1\/orders\.proto:7/);
+  assert.match(violation.message, /уникальны во всех пакетах модуля/);
+});
+
+test('повтор имени перечисления в двух пакетах — нарушение', () => {
+  const { violations } = buildModel({
+    files: [
+      enumIn('experience.orders', 'experience/orders/v1/orders.proto', 'Status', 3),
+      enumIn('experience.user', 'experience/user/v1/user.proto', 'Status', 4),
+    ],
+  });
+  assert.equal(violations.length, 1);
+  assert.equal(violations[0].file, 'experience/user/v1/user.proto');
+  assert.match(violations[0].message, /Имя элемента схемы Status занято: перечисление уже объявлено в experience\/orders\/v1\/orders\.proto:3/);
+});
+
+test('имя Сущности занято перечислением другого пакета — нарушение', () => {
+  const { violations } = buildModel({
+    files: [
+      enumIn('experience.user', 'experience/user/v1/user.proto', 'Role', 3),
+      entityIn('experience.orders', 'experience/orders/v1/orders.proto', 'Role', 8),
+    ],
+  });
+  assert.equal(violations.length, 1);
+  assert.equal(violations[0].file, 'experience/user/v1/user.proto');
+  assert.equal(violations[0].line, 3);
+  assert.match(violations[0].message, /Имя элемента схемы Role занято: Сущность уже объявлена в experience\/orders\/v1\/orders\.proto:8, здесь — перечисление/);
+  assert.doesNotMatch(violations[0].message, /объявлена, здесь — перечисление/);
+});
+
+test('модуль одного пакета и разные имена в разных пакетах — без нарушений', () => {
+  const single = modelOf([
+    idMessage('DocId'),
+    entityMessage('Doc', [field('status', { type: 'TYPE_ENUM', typeName: '.case.OrderStatus' })]),
+  ], [enumMessage()]);
+  assert.deepEqual(single.violations, []);
+
+  const differentNames = buildModel({
+    files: [
+      entityIn('experience.orders', 'experience/orders/v1/orders.proto', 'Order', 6),
+      entityIn('experience.user', 'experience/user/v1/user.proto', 'User', 5),
+      enumIn('experience.user', 'experience/user/v1/user.proto', 'UserRole', 12),
+    ],
+  });
+  assert.deepEqual(differentNames.violations, []);
+  assert.deepEqual(
+    differentNames.model.entities.map((entity) => entity.fullName),
+    ['experience.orders.Order', 'experience.user.User'],
+    'Сущность несёт полное имя пакета',
+  );
 });

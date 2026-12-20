@@ -124,6 +124,52 @@ test('при нарушениях порт записи не вызываетс�
   assert.equal(writer.written.length, 0, 'порт записи не вызван');
 });
 
+test('имя элемента схемы занято в другом пакете — вывод остановлен, каталог результата не изменён', async () => {
+  // Сценарий «Имя элемента схемы занято в другом пакете»: два пакета модуля
+  // объявляют Сущности с одним именем User — правило формата даёт нарушение
+  // с файлами и строками обоих объявлений, вывод не пишет ничего.
+  const entityUser = (pkg: string, fileName: string, line: number) => ({
+    name: fileName,
+    package: pkg,
+    messages: [
+      { name: 'UserId', fullName: `${pkg}.UserId`, line: line - 1, fields: [{ name: 'value', number: 1, label: 'LABEL_OPTIONAL', type: 'TYPE_STRING', inOneof: false, line: line - 1 }] },
+      {
+        name: 'User', fullName: `${pkg}.User`, line,
+        fields: [
+          { name: 'id', number: 1, label: 'LABEL_OPTIONAL', type: 'TYPE_MESSAGE', typeName: `.${pkg}.UserId`, inOneof: false, line },
+        ],
+      },
+    ],
+    enums: [],
+  });
+  const writer = recordingWriter();
+  const useCase = new ApplyDataOutputUseCase({
+    modelReader: fakeModelReader({
+      kind: 'module',
+      source: {
+        files: [
+          entityUser('experience.orders', 'experience/orders/v1/orders.proto', 7),
+          entityUser('experience.user', 'experience/user/v1/user.proto', 9),
+        ],
+      },
+    }),
+    resultWriter: writer,
+    clock: fixedClock(),
+    postgresqlAdapter: recordingPgAdapter(),
+    opensearchAdapter: fakeOsAdapter,
+  });
+
+  const output = await useCase.execute();
+  assert.equal(output.status, 'violations');
+  assert.equal(writer.written.length, 0, 'каталог результата не изменён');
+  if (output.status !== 'violations') return;
+  assert.equal(output.violations.length, 1);
+  assert.equal(output.violations[0].file, 'experience/user/v1/user.proto');
+  assert.equal(output.violations[0].line, 9);
+  assert.match(output.violations[0].message, /Имя элемента схемы User занято/);
+  assert.match(output.violations[0].message, /experience\/orders\/v1\/orders\.proto:7/);
+});
+
 test('фиксированные часы: адаптеру передана базовая отметка 20261209001500', async () => {
   const pgAdapter = recordingPgAdapter();
   const useCase = new ApplyDataOutputUseCase({
@@ -329,6 +375,102 @@ test('задан базовый комплект: записаны только 
     ],
   );
   assert.equal(writer.written.length, 1);
+});
+
+test('Две модели — один комплект: с базовым комплектом первой модели записаны только дополнения второй', async () => {
+  // Задача 7.2 изменения apply-data-per-project: вторая модель проекта
+  // публикуется как изменённое Изменение — вывод читает уже сгенерированные
+  // changeset первой модели из базового комплекта и пишет только дополнения
+  // второй; модуль несёт пакеты обеих моделей.
+  const field = (name: string, number: number, type: string, extra: Record<string, unknown> = {}) => ({
+    name,
+    number,
+    label: 'LABEL_OPTIONAL',
+    type,
+    inOneof: false,
+    line: number,
+    ...extra,
+  });
+  const idMessage = (pkg: string, name: string, line: number) => ({
+    name: `${name}Id`,
+    fullName: `${pkg}.${name}Id`,
+    line,
+    fields: [field('value', 1, 'TYPE_STRING')],
+  });
+  const twoPackages: ModelSource = {
+    files: [
+      {
+        name: 'experience/user/v1/user.proto',
+        package: 'experience.user.v1',
+        messages: [
+          idMessage('experience.user.v1', 'User', 1),
+          {
+            name: 'User',
+            fullName: 'experience.user.v1.User',
+            line: 3,
+            fields: [
+              field('id', 1, 'TYPE_MESSAGE', { typeName: '.experience.user.v1.UserId', line: 4 }),
+              field('email', 2, 'TYPE_STRING', { line: 5 }),
+              field('role', 3, 'TYPE_ENUM', { typeName: '.experience.user.v1.Role', line: 6 }),
+            ],
+          },
+        ],
+        enums: [
+          {
+            name: 'Role',
+            fullName: 'experience.user.v1.Role',
+            line: 2,
+            values: [
+              { name: 'ROLE_UNSPECIFIED', number: 0 },
+              { name: 'ROLE_ADMIN', number: 1 },
+              { name: 'ROLE_USER', number: 2 },
+            ],
+          },
+        ],
+      },
+      {
+        name: 'experience/orders/v1/orders.proto',
+        package: 'experience.orders.v1',
+        messages: [
+          idMessage('experience.orders.v1', 'Order', 1),
+          {
+            name: 'Order',
+            fullName: 'experience.orders.v1.Order',
+            line: 3,
+            fields: [
+              field('id', 1, 'TYPE_MESSAGE', { typeName: '.experience.orders.v1.OrderId', line: 4 }),
+              field('amount', 2, 'TYPE_INT32', { line: 5 }),
+            ],
+          },
+        ],
+        enums: [],
+      },
+    ],
+  };
+  const writer = recordingWriter();
+  const useCase = new ApplyDataOutputUseCase({
+    modelReader: fakeModelReader({ kind: 'module', source: twoPackages }),
+    resultWriter: writer,
+    clock: fixedClock(),
+    baseKitSource: fakeBaseKitSource(),
+    postgresqlAdapter: new LiquibaseChangelogAdapter(),
+    opensearchAdapter: new OpensearchIndexAdapter(),
+  });
+
+  const output = await useCase.execute();
+  assert.equal(output.status, 'written');
+  if (output.status !== 'written') return;
+  assert.deepEqual(
+    output.files,
+    [
+      'changelogs/root-changelog.xml',
+      'changelogs/objects/tables/Version20261209001500_create_table_order.sql',
+      'changelogs/objects/primarykeys/Version20261209001600_create_primarykey_order.sql',
+      'opensearch/order.json',
+      'opensearch/user.json',
+    ],
+    'changeset первой модели не перегенерируются — только дополнения второй; индексы обеих моделей — в комплекте',
+  );
 });
 
 test('обязательный Атрибут существующей Сущности: нарушения, каталог результата не изменён', async () => {

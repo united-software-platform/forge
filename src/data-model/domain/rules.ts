@@ -1,5 +1,7 @@
 // Правила Домена: словарь типов, идентификатор и ссылка, охват Сущностей,
-// имена и обязательность, нулевое значение enum. Всё вне правил — Нарушение.
+// имена и обязательность, нулевое значение enum, уникальность коротких имён
+// Сущностей и перечислений во всех пакетах модуля. Всё вне правил —
+// Нарушение.
 
 import type {
   AttributeType,
@@ -61,6 +63,7 @@ export function buildModel(source: ModelSource): BuildModelResult {
   const idMessages = new Set<string>(); // полные имена сообщений-идентификаторов
   const entityMessages: { file: string; message: SourceMessage }[] = [];
   const enums = new Map<string, SourceEnum>(); // полное имя -> перечисление
+  const enumDeclarations: { file: string; en: SourceEnum }[] = [];
 
   for (const file of files) {
     for (const message of file.messages) {
@@ -72,6 +75,46 @@ export function buildModel(source: ModelSource): BuildModelResult {
     }
     for (const en of file.enums) {
       enums.set(en.fullName, en);
+      enumDeclarations.push({ file: file.name, en });
+    }
+  }
+
+  // Имена элементов схемы уникальны во всех пакетах модуля: имена таблицы,
+  // типа и индекса выводятся из короткого имени — повтор в другом пакете
+  // дал бы коллизию на цели потребителя. Нарушение называет оба объявления.
+  const schemaNames = new Map<
+    string,
+    { readonly kind: 'Сущность' | 'перечисление'; readonly file: string; readonly line: number }[]
+  >();
+  const declareSchemaName = (
+    name: string,
+    declaration: { readonly kind: 'Сущность' | 'перечисление'; readonly file: string; readonly line: number },
+  ): void => {
+    const list = schemaNames.get(name);
+    if (list === undefined) {
+      schemaNames.set(name, [declaration]);
+    } else {
+      list.push(declaration);
+    }
+  };
+  for (const { file, message } of entityMessages) {
+    declareSchemaName(message.name, { kind: 'Сущность', file, line: message.line });
+  }
+  for (const { file, en } of enumDeclarations) {
+    declareSchemaName(en.name, { kind: 'перечисление', file, line: en.line });
+  }
+  for (const [name, declarations] of schemaNames) {
+    if (declarations.length < 2) continue;
+    const [first, ...rest] = declarations;
+    for (const duplicate of rest) {
+      const wasDeclared = first.kind === 'Сущность' ? 'объявлена' : 'объявлено';
+      violations.push({
+        file: duplicate.file,
+        line: duplicate.line,
+        message:
+          `Имя элемента схемы ${name} занято: ${first.kind} уже ${wasDeclared} в ${first.file}:${first.line}, ` +
+          `здесь — ${duplicate.kind} — короткие имена Сущностей и перечислений уникальны во всех пакетах модуля`,
+      });
     }
   }
 
@@ -129,6 +172,7 @@ export function buildModel(source: ModelSource): BuildModelResult {
 
     entities.push({
       name: message.name,
+      fullName: message.fullName,
       attributes: canonicalAttributes(attributes),
     });
   }

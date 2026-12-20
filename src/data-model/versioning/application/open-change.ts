@@ -1,13 +1,14 @@
 // Сценарий «Открыть Изменение модели»: новый идентификатор, рабочий каталог
-// запуска; у модели есть Версия модели — манифест в корне адреса — модуль
-// модели скачивается в корень каталога, комплект базовой Версии модели —
-// в base/kit/ по правилу раскладки. Выход — вид Изменения модели: новое
-// или изменённое — и сумма манифеста базовой Версии модели [CLAR-008].
-// Модели без манифеста в корне адреса открываются как новые: прежние
-// раскладки не читаются и не переносятся.
+// запуска; вид определяется по проекту — есть манифест в корне адреса
+// проекта, «изменённое»: модуль модели со всеми пакетами проекта
+// скачивается в корень каталога, комплект базовой Версии модели проекта —
+// в base/kit/ по правилу раскладки; нет манифеста — «новое». Запись
+// рабочего каталога хранит модель — пакет, с которого начинается Изменение:
+// формирование пишет в него. Прежние раскладки не читаются и не
+// переносятся [CLAR-008].
 
 import type { ChangeIdGenerator, VersioningReader, WorkingCopies } from './contracts.ts';
-import { ChangeId, ModelAddress } from '../domain/versioning.ts';
+import { ChangeId, ModelAddress, ModelName } from '../domain/versioning.ts';
 
 export interface OpenChangeInput {
   readonly project: string;
@@ -46,14 +47,15 @@ export class OpenChangeUseCase {
   }
 
   async execute(input: OpenChangeInput): Promise<OpenChangeOutput> {
-    const address = ModelAddress.from(input.project, input.model);
+    const address = ModelAddress.from(input.project);
+    const model = ModelName.from(input.model).value;
 
-    const current = await this.deps.reader.readManifest(address.project, address.model);
+    const current = await this.deps.reader.readManifest(address.project);
     const changeId = ChangeId.from(this.deps.changeIds.next());
 
     const { workDir } = await this.deps.workingCopies.create({
       project: address.project,
-      model: address.model,
+      model,
       changeId: changeId.value,
       ...(current === null ? {} : { baseManifestSha256: current.manifestSha256 }),
     });
@@ -64,14 +66,16 @@ export class OpenChangeUseCase {
         workDir,
         changeId: changeId.value,
         project: address.project,
-        model: address.model,
+        model,
         kind: 'new',
       };
     }
 
-    // Модуль модели базовой Версии модели — в корень рабочего каталога:
-    // путь области model/<файл> становится <файл>.
-    const baseFiles = await this.deps.reader.readAreaFiles(address.project, address.model, 'model');
+    // Модуль модели базовой Версии модели проекта — со всеми пакетами —
+    // в корень рабочего каталога: путь области model/<файл> становится
+    // <файл>. Пакета открываемой модели в модуле может не быть: файл её
+    // пакета создаёт формирование.
+    const baseFiles = await this.deps.reader.readAreaFiles(address.project, 'model');
     if (baseFiles === null) {
       return {
         status: 'refused',
@@ -83,12 +87,12 @@ export class OpenChangeUseCase {
       baseFiles.map((file) => ({ path: file.path.slice('model/'.length), bytes: file.bytes })),
     );
 
-    // Комплект базовой Версии модели — в base/kit/ по правилу раскладки:
-    // changeset — из дерева Liquibase, корневой changelog, Index JSON
-    // и дополнения mapping — из apply-data/opensearch/v1/; упаковка
-    // не нужна — вывод читает сгенерированное, сборка копирует файлы,
-    // Накат применяет changelog и индексы.
-    const baseKitFiles = await this.deps.reader.readAreaFiles(address.project, address.model, 'kit');
+    // Комплект базовой Версии модели проекта — в base/kit/ по правилу
+    // раскладки: changeset — из дерева Liquibase, корневой changelog,
+    // Index JSON и дополнения mapping — из apply-data/opensearch/v1/;
+    // упаковка не нужна — вывод читает сгенерированное, сборка копирует
+    // файлы, Накат применяет changelog и индексы.
+    const baseKitFiles = await this.deps.reader.readAreaFiles(address.project, 'kit');
     if (baseKitFiles === null) {
       return {
         status: 'refused',
@@ -108,7 +112,7 @@ export class OpenChangeUseCase {
       workDir,
       changeId: changeId.value,
       project: address.project,
-      model: address.model,
+      model,
       kind: 'changed',
       baseManifestSha256: current.manifestSha256,
       baseKitDir,

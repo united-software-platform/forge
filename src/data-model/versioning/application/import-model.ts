@@ -1,8 +1,10 @@
 // Сценарий «Импортировать модель»: однократная публикация первой Версии
-// модели из каталога рабочего дерева — модуль модели и apply-data/
-// копируются во временный рабочий каталог и публикуются сценарием
-// публикации. В корне адреса модели уже есть манифест или материал
-// неполон — отказ; временный рабочий каталог убирается в любом случае.
+// модели проекта из каталога рабочего дерева — модуль модели со всеми
+// его пакетами и apply-data/ копируются во временный рабочий каталог
+// и публикуются сценарием публикации. Модели в записи каталога нет:
+// публикация требует buf.yaml и файлы под proto/<проект>/. У проекта
+// уже есть манифест или материал неполон — отказ; временный рабочий
+// каталог убирается в любом случае.
 
 import type { ChangeIdGenerator, VersioningReader, WorkingCopies, WorkingFilesSource } from './contracts.ts';
 import { ModelAddress } from '../domain/versioning.ts';
@@ -11,7 +13,6 @@ import type { PublishVersionOutput } from './publish-version.ts';
 
 export interface ImportModelInput {
   readonly project: string;
-  readonly model: string;
   readonly from: string;
 }
 
@@ -33,15 +34,15 @@ export class ImportModelUseCase {
   }
 
   async execute(input: ImportModelInput): Promise<ImportModelOutput> {
-    const address = ModelAddress.from(input.project, input.model);
+    const address = ModelAddress.from(input.project);
 
-    const current = await this.deps.reader.readManifest(address.project, address.model);
+    const current = await this.deps.reader.readManifest(address.project);
     if (current !== null) {
-      return { status: 'refused', reason: `у модели ${address.project}/${address.model} уже есть манифест в корне адреса — Версия модели опубликована` };
+      return { status: 'refused', reason: `у проекта ${address.project} уже есть манифест в корне адреса — Версия модели опубликована` };
     }
 
     const changeId = this.deps.changeIds.next();
-    const { workDir } = await this.deps.workingCopies.create({ project: address.project, model: address.model, changeId: `import-${changeId}` });
+    const { workDir } = await this.deps.workingCopies.create({ project: address.project, changeId: `import-${changeId}` });
 
     try {
       const moduleFiles = await this.deps.filesSource.moduleModelFiles(input.from);

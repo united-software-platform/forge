@@ -1,6 +1,7 @@
-// Задача 4.2: рабочие каталоги запуска — создание с записью .forge-work.json
-// (проект, модель, идентификатор, суммы манифеста), скачивание файлов
-// базовой версии в корень, отметка публикации, удаление; каталог
+// Задача 2.2 изменения apply-data-per-project: рабочие каталоги запуска —
+// создание с записью .forge-work.json (проект, модель записи, идентификатор,
+// суммы манифеста; у каталога импорта модели нет), скачивание файлов
+// базовой версии проекта в корень, отметка публикации, удаление; каталог
 // игнорируется git; модуль модели — без forge.yaml.
 
 const PROJECT = 'experience';
@@ -39,6 +40,17 @@ test('создание: запись рабочего каталога назы�
       baseManifestSha256: 'b'.repeat(64),
       publishedManifestSha256: 'a'.repeat(64),
     });
+  } finally {
+    await cleanup();
+  }
+});
+
+test('создание без модели — каталог импорта: записи модель не называет', async () => {
+  const { forgeRoot, cleanup } = await makeRoot();
+  try {
+    const copies = new DirectoryWorkingCopies({ forgeRoot });
+    const { workDir } = await copies.create({ project: PROJECT, changeId: 'import-c-9' });
+    assert.deepEqual(await copies.record(workDir), { project: PROJECT, changeId: 'import-c-9' });
   } finally {
     await cleanup();
   }

@@ -2,11 +2,11 @@
 // и коды возврата. Команда запускается процессом: неизвестная подкоманда
 // и аргумент, имя модели вне правила, секрет не задан, путь вне корня,
 // отказ по состоянию и удачный setup на макете S3.
-// Задача 4.4 изменения s3-layout-4: раскладка 4 — дерево Liquibase
-// в apply-data/liquibase/changelogs/, индексы в apply-data/opensearch/v1/,
-// модуль в model/ без папки версии, манифест в корне адреса;
-// import публикует первую Версию модели, open читает её по путям манифеста
-// и называет baseManifestSha256.
+// Задача 2.4 изменения apply-data-per-project: адрес проекта — дерево
+// Liquibase в models/<проект>/apply-data/liquibase/changelogs/, индексы
+// в apply-data/opensearch/v1/, модуль в model/, манифест layout 5 в корне
+// адреса проекта; import без --model публикует каталог со всеми пакетами,
+// import с --model — код 2, пакет вне пространства имён проекта — код 1.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -225,7 +225,51 @@ test('open новой модели на макете S3 — код 0, workDir и
   }
 });
 
-test('import публикует первую Версию модели с changeset в дереве Liquibase; open читает по путям манифеста', async () => {
+test('import с --model — код 2: модель не задаётся', async () => {
+  const runResult = await run(['import', '--project', PROJECT, '--model', 'example', '--from', 'tests/support/project'], KEYS);
+  assert.equal(runResult.code, 2);
+  assert.equal(runResult.stdout, '');
+  assert.match(runResult.stderr, /import: модель не задаётся/);
+});
+
+test('import каталога с пакетом вне пространства имён — код 1 с именем файла', async () => {
+  // Макет S3: бакет есть, манифеста проекта нет — отказ возникает по
+  // состоянию материала, до всякой записи.
+  const server = createServer((request, response) => {
+    if (request.method === 'HEAD') {
+      response.writeHead(200).end();
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  const listening = new Promise<void>((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
+  await listening;
+  try {
+    const address = server.address();
+    if (address === null || typeof address === 'string') {
+      throw new Error('макет S3 не выдал порт');
+    }
+    const dir = await mkdtemp(join(FORGE_ROOT, '.tmp/forge-import-'));
+    try {
+      await mkdir(join(dir, 'proto/other/order/v1'), { recursive: true });
+      await writeFile(join(dir, 'buf.yaml'), 'modules:\n  - path: proto\n', 'utf8');
+      await writeFile(join(dir, 'proto/other/order/v1/order.proto'), 'syntax = "proto3";\n', 'utf8');
+      const runResult = await run(['import', '--project', PROJECT, '--from', dir], {
+        ...KEYS,
+        FORGE_S3_ENDPOINT: `http://127.0.0.1:${address.port}`,
+      });
+      assert.equal(runResult.code, 1);
+      assert.equal(runResult.stdout, '');
+      assert.match(runResult.stderr, /файл модуля вне пространства имён проекта proto\/experience\/: proto\/other\/order\/v1\/order\.proto/);
+    } finally {
+      await import('node:fs/promises').then((fs) => fs.rm(dir, { recursive: true, force: true }));
+    }
+  } finally {
+    server.close();
+  }
+});
+
+test('import публикует первую Версию модели проекта с changeset в дереве Liquibase; open читает по путям манифеста', async () => {
   // Макет S3 с памятью: PUT складывает объекты и журнал ключей, GET отдаёт —
   // маршруты отвечают и по ключам дерева Liquibase, и по ключам областей
   // модели. Действующая упаковка засеяна заранее — как её записывает
@@ -289,7 +333,7 @@ test('import публикует первую Версию модели с change
       throw new Error('макет S3 не выдал порт');
     }
     const env = { ...KEYS, FORGE_S3_ENDPOINT: `http://127.0.0.1:${address.port}` };
-    const root = `/forge/models/${PROJECT}/example`;
+    const root = `/forge/models/${PROJECT}`;
     // Имена changeset учебного проекта нестабильны: apply-data/
     // восстанавливается командой вывода с текущей отметкой времени — имя
     // читается из каталога, а не зашивается.
@@ -298,11 +342,11 @@ test('import публикует первую Версию модели с change
       .sort();
     assert.equal(typesSql.length > 0, true, 'учебный проект подготовлен: mise run model-apply-data');
 
-    const imported = await run(['import', '--project', PROJECT, '--model', 'example', '--from', 'tests/support/project'], env);
+    const imported = await run(['import', '--project', PROJECT, '--from', 'tests/support/project'], env);
     assert.equal(imported.code, 0, imported.stderr);
     const importLine = JSON.parse(imported.stdout) as { readonly status: string; readonly version: string };
     assert.equal(importLine.status, 'published');
-    assert.equal(importLine.version, 'v1', 'импорт публикует первую Версию модели');
+    assert.equal(importLine.version, 'v1', 'импорт публикует первую Версию модели проекта');
 
     // Changeset — в дереве Liquibase модели; папок версии нет.
     const historyPuts = puts.filter((key) => key.startsWith(`${root}/apply-data/liquibase/changelogs/objects/`));
@@ -320,12 +364,13 @@ test('import публикует первую Версию модели с change
       readonly version?: string;
       readonly files: readonly { readonly path: string }[];
     };
-    assert.equal(manifest.layout, 4);
+    assert.equal(manifest.layout, 5);
     assert.equal(manifest.version, 'v1');
-    const changesetPath = `models/${PROJECT}/example/apply-data/liquibase/changelogs/objects/types/${typesSql[0]}`;
+    assert.equal('model' in manifest, false, 'поля model в манифесте нет');
+    const changesetPath = `models/${PROJECT}/apply-data/liquibase/changelogs/objects/types/${typesSql[0]}`;
     assert.notEqual(manifest.files.find((entry) => entry.path === changesetPath), undefined, 'манифест перечисляет changeset путём от корня бакета');
     assert.notEqual(
-      manifest.files.find((entry) => entry.path === `models/${PROJECT}/example/apply-data/opensearch/v1/order.json`),
+      manifest.files.find((entry) => entry.path === `models/${PROJECT}/apply-data/opensearch/v1/order.json`),
       undefined,
       'Index JSON — путём opensearch/v1/',
     );

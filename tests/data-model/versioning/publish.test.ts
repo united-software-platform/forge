@@ -1,8 +1,11 @@
-// Задача 4.4 изменения s3-layout-4: публикация и импорт — полный материал,
-// предохранитель по суммам манифеста, идемпотентная повторная публикация,
-// отказы кодом 1 (нет модуля модели, неполные Данные наката, модель уже
-// в S3), манифест комплекта не строится. Версия модели — сумма манифеста,
-// номеров по порядку нет: результат — version «v1» и ссылка.
+// Задача 2.3 изменения apply-data-per-project: публикация и импорт —
+// полный материал, предохранитель по суммам манифеста проекта, идемпотентная
+// повторная публикация, отказы кодом 1 (нет модуля модели, неполные Данные
+// наката, проект уже в S3, пакет вне пространства имён проекта), манифест
+// комплекта не строится. Вторая модель проекта публикуется как изменённое
+// Изменение: комплект собирается с базовым комплектом проекта. Версия
+// модели — сумма манифеста, номеров по порядку нет: результат — version
+// «v1» и ссылка без модели.
 
 import { createHash } from 'node:crypto';
 import test from 'node:test';
@@ -52,11 +55,11 @@ const PACKAGING_DESCRIPTION: KitPackagingDescription = {
 class MemoryWorkingCopies implements WorkingCopies {
   readonly records = new Map<string, WorkingCopyRecord>();
 
-  async create(input: { project: string; model: string; changeId: string; baseManifestSha256?: string }): Promise<{ workDir: string }> {
+  async create(input: { project: string; model?: string; changeId: string; baseManifestSha256?: string }): Promise<{ workDir: string }> {
     const workDir = `.tmp/model-work/${input.changeId}`;
     const record: WorkingCopyRecord = {
       project: input.project,
-      model: input.model,
+      ...(input.model === undefined ? {} : { model: input.model }),
       changeId: input.changeId,
       ...(input.baseManifestSha256 === undefined ? {} : { baseManifestSha256: input.baseManifestSha256 }),
     };
@@ -145,7 +148,7 @@ class MemoryStorage implements ModelStorage {
   async publishVersion(snapshot: VersionSnapshot): Promise<PublishedVersion> {
     this.versions.push(snapshot);
     return {
-      manifest: { project: snapshot.project, model: snapshot.model, version: 'v1', layout: 4, files: [] },
+      manifest: { project: snapshot.project, version: 'v1', layout: 5, files: [] },
       manifestSha256: PUBLISHED_SHA,
     };
   }
@@ -181,7 +184,7 @@ function moduleModel(): readonly StoredFile[] {
 }
 
 function manifestOf(sha256: string): PublishedVersion {
-  return { manifest: { project: PROJECT, model: 'kwork', version: 'v1', layout: 4, files: [] }, manifestSha256: sha256 };
+  return { manifest: { project: PROJECT, version: 'v1', layout: 5, files: [] }, manifestSha256: sha256 };
 }
 
 test('Публикация создаёт новую Версию модели: данные в дерево, модуль в model/, манифест комплекта не строится', async () => {
@@ -195,7 +198,7 @@ test('Публикация создаёт новую Версию модели: 
     project: PROJECT,
     model: 'kwork',
     version: 'v1',
-    reference: { project: PROJECT, model: 'kwork', version: 'v1', sha256: PUBLISHED_SHA },
+    reference: { project: PROJECT, version: 'v1', sha256: PUBLISHED_SHA },
   });
   const snapshot = storage.versions[0];
   assert.deepEqual(
@@ -250,12 +253,12 @@ test('Нет модуля модели — отказ, в S3 записи нет
   const output = await publish.execute({ workDir });
   assert.equal(output.status, 'refused');
   if (output.status === 'refused') {
-    assert.match(output.reason, /для публикации нет модуля модели — buf\.yaml/);
+    assert.match(output.reason, /модуль модели неполон — нет buf\.yaml/);
   }
   assert.deepEqual(storage.versions, []);
 });
 
-test('Файл модели вне пространства имён — отказ с адресом пространства имён', async () => {
+test('Файл модели вне пространства имён — отказ с ожидаемым путём файла модели', async () => {
   const { publish, filesSource, storage, workingCopies } = setup();
   filesSource.moduleFiles = [
     { path: 'buf.yaml', bytes: new Uint8Array(1) },
@@ -266,9 +269,26 @@ test('Файл модели вне пространства имён — отк�
   const output = await publish.execute({ workDir });
   assert.ok(output.status === 'refused');
   if (output.status === 'refused') {
-    assert.match(output.reason, /proto\/experience\/kwork\/v1\/kwork\.proto/);
+    assert.match(output.reason, /нет файла модели proto\/experience\/kwork\/v1\/kwork\.proto/);
   }
   assert.deepEqual(storage.versions, []);
+});
+
+test('Пакет вне пространства имён проекта — отказ с именем файла', async () => {
+  const { publish, filesSource, storage, workingCopies } = setup();
+  filesSource.moduleFiles = [
+    { path: 'buf.yaml', bytes: new Uint8Array(1) },
+    { path: 'proto/experience/kwork/v1/kwork.proto', bytes: new Uint8Array(2) },
+    { path: 'proto/other/order/v1/order.proto', bytes: new Uint8Array(3) },
+  ];
+  const { workDir } = await workingCopies.create({ project: PROJECT, model: 'kwork', changeId: 'c-10' });
+
+  const output = await publish.execute({ workDir });
+  assert.ok(output.status === 'refused');
+  if (output.status === 'refused') {
+    assert.match(output.reason, /файл модуля вне пространства имён проекта proto\/experience\/: proto\/other\/order\/v1\/order\.proto/);
+  }
+  assert.deepEqual(storage.versions, [], 'в S3 нет новой Версии модели');
 });
 
 test('Данные наката неполны — отказ с именем отсутствующего', async () => {
@@ -316,34 +336,33 @@ test('каталог без записи — отказ', async () => {
   }
 });
 
-test('импорт: первая Версия модели из каталога, рабочий каталог убран', async () => {
+test('импорт: первая Версия модели проекта из каталога, рабочий каталог убран', async () => {
   const { importModel, filesSource, storage, workingCopies } = setup();
   filesSource.moduleFiles = moduleModel();
   filesSource.applyData = [{ path: 'apply-data/opensearch/order.json', bytes: new Uint8Array(1) }];
 
-  const output = await importModel.execute({ project: PROJECT, model: 'kwork', from: 'models/kwork' });
+  const output = await importModel.execute({ project: PROJECT, from: 'models/kwork' });
   assert.deepEqual(output, {
     status: 'published',
     project: PROJECT,
-    model: 'kwork',
     version: 'v1',
-    reference: { project: PROJECT, model: 'kwork', version: 'v1', sha256: PUBLISHED_SHA },
+    reference: { project: PROJECT, version: 'v1', sha256: PUBLISHED_SHA },
   });
   assert.equal(storage.versions.length, 1);
   assert.deepEqual([...workingCopies.records.keys()], [], 'временный рабочий каталог убран');
 });
 
-test('Модель уже в S3 — импорт отказывает при манифесте в корне адреса', async () => {
+test('Проект уже в S3 — импорт отказывает при манифесте в корне адреса', async () => {
   const { importModel, reader, filesSource } = setup();
   reader.manifest = manifestOf(PUBLISHED_SHA);
   filesSource.moduleFiles = moduleModel();
 
-  const output = await importModel.execute({ project: PROJECT, model: 'kwork', from: 'models/kwork' });
-  assert.deepEqual(output, { status: 'refused', reason: `у модели ${PROJECT}/kwork уже есть манифест в корне адреса — Версия модели опубликована` });
+  const output = await importModel.execute({ project: PROJECT, from: 'models/kwork' });
+  assert.deepEqual(output, { status: 'refused', reason: `у проекта ${PROJECT} уже есть манифест в корне адреса — Версия модели опубликована` });
 });
 
 test('ссылка не несёт адреса и ключей доступа', async () => {
-  const reference: Reference = { project: PROJECT, model: 'kwork', version: 'v1', sha256: 'a'.repeat(64) };
+  const reference: Reference = { project: PROJECT, version: 'v1', sha256: 'a'.repeat(64) };
   const text = JSON.stringify(reference);
   assert.equal(text.includes('http'), false);
   assert.equal(text.includes('accessKey'), false);
@@ -368,6 +387,36 @@ test('Комплект изменённого Изменения модели: �
   assert.equal(storage.versions.length, 1);
 });
 
+test('Вторая модель проекта: публикуется как изменённое Изменение — комплект с базовым комплектом проекта, пакеты обеих моделей', async () => {
+  const { publish, storage, filesSource, workingCopies, kitDataExport, reader } = setup();
+  // Проект уже опубликован первой моделью — сумма манифеста o…64; вторая
+  // модель открыта в этом же проекте: базовая сумма — сумма манифеста
+  // проекта, а не модели.
+  const { workDir } = await workingCopies.create({ project: PROJECT, model: 'user', changeId: 'c-11', baseManifestSha256: 'o'.repeat(64) });
+  reader.manifest = manifestOf('o'.repeat(64));
+  filesSource.moduleFiles = [
+    { path: 'buf.yaml', bytes: new Uint8Array(1) },
+    { path: 'proto/experience/achievement_case/v1/achievement_case.proto', bytes: new Uint8Array(2) },
+    { path: 'proto/experience/user/v1/user.proto', bytes: new Uint8Array(3) },
+  ];
+
+  const output = await publish.execute({ workDir });
+  assert.equal(output.status, 'published');
+  if (output.status !== 'published') return;
+  assert.equal(output.model, 'user');
+  assert.deepEqual(Object.keys(output.reference).sort(), ['project', 'sha256', 'version']);
+  assert.deepEqual(
+    kitDataExport.calls.map((call) => call.expectsBaseKit === true),
+    [true],
+    'комплект собирается с базовым комплектом проекта',
+  );
+  assert.deepEqual(
+    storage.versions[0].files.filter((file) => file.path.startsWith('model/proto/')).map((file) => file.path),
+    ['model/proto/experience/achievement_case/v1/achievement_case.proto', 'model/proto/experience/user/v1/user.proto'],
+    'модуль публикации несёт пакеты обеих моделей',
+  );
+});
+
 test('публикация: нет комплекта базовой Версии модели — отказ кодом 1', async () => {
   const { publish, filesSource, workingCopies, kitDataExport, reader } = setup();
   const { workDir } = await workingCopies.create({ project: PROJECT, model: 'kwork', changeId: 'c-1', baseManifestSha256: 'o'.repeat(64) });
@@ -382,11 +431,17 @@ test('публикация: нет комплекта базовой Верси�
   });
 });
 
-test('Публикация требует последнюю базовую Версию модели: сумма манифеста разошлась — отказ без записи в S3', async () => {
+test('Публикация требует последнюю базовую Версию модели: сумма манифеста проекта разошлась — отказ без записи в S3', async () => {
   const { publish, storage, filesSource, workingCopies, reader } = setup();
-  const { workDir } = await workingCopies.create({ project: PROJECT, model: 'kwork', changeId: 'c-1', baseManifestSha256: 'o'.repeat(64) });
+  // Публикация любой модели проекта меняет сумму манифеста: сверка идёт
+  // с манифестом проекта, а не с манифестом модели.
+  const { workDir } = await workingCopies.create({ project: PROJECT, model: 'user', changeId: 'c-1', baseManifestSha256: 'o'.repeat(64) });
   reader.manifest = manifestOf('x'.repeat(64));
-  filesSource.moduleFiles = moduleModel();
+  filesSource.moduleFiles = [
+    { path: 'buf.yaml', bytes: new Uint8Array(1) },
+    { path: 'proto/experience/achievement_case/v1/achievement_case.proto', bytes: new Uint8Array(2) },
+    { path: 'proto/experience/user/v1/user.proto', bytes: new Uint8Array(3) },
+  ];
 
   const output = await publish.execute({ workDir });
   assert.equal(output.status, 'refused');
@@ -395,9 +450,10 @@ test('Публикация требует последнюю базовую Ве
   assert.equal(storage.versions.length, 0, 'в S3 записи нет');
 });
 
-test('публикация: модель опубликована другим Изменением модели — отказ', async () => {
+test('публикация: проект опубликован другим Изменением модели — отказ', async () => {
   const { publish, storage, filesSource, workingCopies, reader } = setup();
-  // Новое Изменение модели (без базовой суммы), а манифест в S3 появился.
+  // Новое Изменение модели (без базовой суммы), а манифест проекта в S3
+  // появился.
   const { workDir } = await workingCopies.create({ project: PROJECT, model: 'kwork', changeId: 'c-2' });
   reader.manifest = manifestOf('x'.repeat(64));
   filesSource.moduleFiles = moduleModel();
@@ -405,6 +461,6 @@ test('публикация: модель опубликована другим �
   const output = await publish.execute({ workDir });
   assert.equal(output.status, 'refused');
   if (output.status !== 'refused') return;
-  assert.match(output.reason, /модель уже опубликована: манифест в корне адреса models\/experience\/kwork/);
+  assert.match(output.reason, /проект уже опубликован: манифест в корне адреса models\/experience с суммой x{64}/);
   assert.equal(storage.versions.length, 0, 'в S3 записи нет');
 });

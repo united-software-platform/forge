@@ -48,7 +48,7 @@ export interface SourceEnum {
 }
 
 export interface SourceFile {
-  /** Имя файла относительно модуля: forge/example/model.proto. */
+  /** Имя файла относительно модуля: experience/example/v1/example.proto. */
   readonly name: string;
   /** Пакет файла; пустая строка — пакет не объявлен. */
   readonly package: string;

@@ -1,5 +1,5 @@
 // Контракты Приложения операции «Версионирование»: чтение хранилища —
-// действующий манифест в корне адреса модели и файлы Версии модели
+// действующий манифест в корне адреса проекта и файлы Версии модели
 // по областям с проверкой сумм [CQRS-003], рабочие каталоги запуска,
 // источник файлов каталога, сборка данных комплекта — из публичного входа
 // «Наката» — чтение упаковки комплекта и подготовка бакета. Реализации
@@ -8,21 +8,22 @@
 import type { PublishedVersion, StoredFile } from '../domain/versioning.ts';
 import type { AssembleKitDataOutput, KitPackaging, KitPackagingDescription } from '../../apply/index.ts';
 
-/** Порт чтения хранилища: действующий манифест — models/<проект>/<модель>/
+/** Порт чтения хранилища: действующий манифест — models/<проект>/
  *  manifest.json — и файлы Версии модели по областям с проверкой сумм;
- *  null — манифеста нет, модель не опубликована. Прежние раскладки
+ *  null — манифеста нет, проект не опубликован. Прежние раскладки
  *  не читаются. */
 export interface VersioningReader {
-  readManifest(project: string, model: string): Promise<PublishedVersion | null>;
-  readAreaFiles(project: string, model: string, area: 'model' | 'kit'): Promise<readonly StoredFile[] | null>;
+  readManifest(project: string): Promise<PublishedVersion | null>;
+  readAreaFiles(project: string, area: 'model' | 'kit'): Promise<readonly StoredFile[] | null>;
 }
 
-/** Запись рабочего каталога .forge-work.json: проект, модель, идентификатор
+/** Запись рабочего каталога .forge-work.json: проект, идентификатор
  *  Изменения модели и суммы манифеста — базовой Версии модели при открытии
- *  и публикации этого Изменения модели. */
+ *  и публикации этого Изменения модели. Модель записи — модель, с которой
+ *  открыто Изменение: формирование пишет в её пакет; у импорта её нет. */
 export interface WorkingCopyRecord {
   readonly project: string;
-  readonly model: string;
+  readonly model?: string;
   readonly changeId: string;
   readonly baseManifestSha256?: string;
   readonly publishedManifestSha256?: string;
@@ -33,7 +34,7 @@ export interface WorkingCopyRecord {
 export interface WorkingCopies {
   create(input: {
     readonly project: string;
-    readonly model: string;
+    readonly model?: string;
     readonly changeId: string;
     readonly baseManifestSha256?: string;
   }): Promise<{ readonly workDir: string }>;

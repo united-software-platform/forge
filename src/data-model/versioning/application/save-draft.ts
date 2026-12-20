@@ -11,7 +11,7 @@ export interface SaveDraftInput {
 }
 
 export type SaveDraftOutput =
-  | { readonly status: 'saved'; readonly project: string; readonly model: string; readonly changeId: string; readonly files: number }
+  | { readonly status: 'saved'; readonly project: string; readonly model?: string; readonly changeId: string; readonly files: number }
   | { readonly status: 'refused'; readonly reason: string };
 
 export interface SaveDraftDeps {
@@ -43,12 +43,17 @@ export class SaveDraftUseCase {
 
     const snapshot: DraftSnapshot = {
       project: record.project,
-      model: record.model,
       changeId: record.changeId,
       files,
     };
     await this.deps.storage.recordDraft(snapshot);
 
-    return { status: 'saved', project: record.project, model: record.model, changeId: record.changeId, files: files.length };
+    return {
+      status: 'saved',
+      project: record.project,
+      ...(record.model === undefined ? {} : { model: record.model }),
+      changeId: record.changeId,
+      files: files.length,
+    };
   }
 }

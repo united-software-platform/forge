@@ -76,6 +76,7 @@ test('модель без перечислений: каталога types не�
     entities: [
       {
         name: 'Doc',
+        fullName: 'case.Doc',
         attributes: [
           { name: 'id', type: { kind: 'identifier', idMessageFullName: 'case.DocId' }, optional: false },
           { name: 'title', type: { kind: 'scalar', scalar: 'string' }, optional: false },
@@ -153,6 +154,7 @@ function roleUserModel(): DomainModel {
     entities: [
       {
         name: 'User',
+        fullName: 'case.User',
         attributes: [
           { name: 'id', type: { kind: 'identifier', idMessageFullName: 'case.UserId' }, optional: false },
           { name: 'email', type: { kind: 'scalar', scalar: 'string' }, optional: false },
@@ -178,6 +180,7 @@ function namesScenarioAdditions() {
       entities: [
         {
           name: 'Order',
+          fullName: 'case.Order',
           attributes: [
             { name: 'id', type: { kind: 'identifier' as const, idMessageFullName: 'case.OrderId' }, optional: false },
             { name: 'amount', type: { kind: 'scalar' as const, scalar: 'int32' as const }, optional: false },
@@ -249,7 +252,7 @@ test('Дополнения mapping: файл с новыми полями в pro
     {
       enums: [],
       enumValues: [],
-      entities: [{ name: 'Order', attributes: [] }],
+      entities: [{ name: 'Order', fullName: 'case.Order', attributes: [] }],
       attributes: [
         {
           entityName: 'User',

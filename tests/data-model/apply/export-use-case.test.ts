@@ -292,10 +292,11 @@ test('без базового комплекта комплект байт-в-б
   }
 });
 
-// Задача 4.3 изменения s3-layout-3: упаковка не зависит от модели —
-// комплекты разных моделей несут одни и те же README.md, apply.sh
-// и liquibase_libs/; происхождение называет манифест, не инструкция.
-test('Два комплекта', async () => {
+// Задача 7.2 изменения apply-data-per-project: упаковка не зависит
+// от проекта — комплекты двух проектов несут одни и те же README.md,
+// apply.sh и liquibase_libs/; происхождение называет манифест,
+// не инструкция.
+test('Упаковка одна на два проекта', async () => {
   const root = await mkdtemp(join(tmpdir(), 'forge-kit-two-'));
   try {
     const libs = join(root, 'liquibase_libs');
@@ -303,8 +304,8 @@ test('Два комплекта', async () => {
     await writeFile(join(libs, 'postgresql-42.7.14.jar'), 'jar-bytes');
 
     const kits: string[] = [];
-    for (const [index, indexBody] of ['{"a":1}', '{"b":2}'].entries()) {
-      const project = join(root, `проект-${index}`);
+    for (const [index, [projectName, indexBody]] of [['experience', '{"a":1}'], ['orders', '{"b":2}']].entries()) {
+      const project = join(root, `проект-${projectName}`);
       await mkdir(join(project, 'apply-data/changelogs'), { recursive: true });
       await mkdir(join(project, 'apply-data/opensearch'), { recursive: true });
       await writeFile(join(project, 'apply-data/changelogs/root-changelog.xml'), `<databaseChangeLog-${index}/>`);
@@ -312,9 +313,9 @@ test('Два комплекта', async () => {
       await writeFile(join(project, 'apply-data/changelogs', `Version2026121900000${index}_create_table_t${index}.sql`), 'CREATE TABLE;\n');
       await writeFile(join(project, 'apply-data/opensearch', `index${index}.json`), indexBody);
 
-      const dest = join(root, `комплект-${index}`);
+      const dest = join(root, `комплект-${projectName}`);
       const useCase = createApplyDataKitExport({ resultDir: project, liquibaseLibsDir: libs, destDir: dest });
-      const output = await useCase.execute({ origin: `models/experience/model${index}/versions/1` });
+      const output = await useCase.execute({ origin: `models/${projectName}@${'a'.repeat(64)}` });
       assert.equal(output.status, 'written');
       kits.push(dest);
     }
@@ -322,7 +323,7 @@ test('Два комплекта', async () => {
     for (const packagingPath of ['README.md', 'apply.sh', 'liquibase_libs/postgresql-42.7.14.jar']) {
       const first = await readFile(join(kits[0], packagingPath));
       const second = await readFile(join(kits[1], packagingPath));
-      assert.ok(first.equals(second), `упаковка различается между моделями: ${packagingPath}`);
+      assert.ok(first.equals(second), `упаковка различается между проектами: ${packagingPath}`);
     }
   } finally {
     await rm(root, { recursive: true, force: true });

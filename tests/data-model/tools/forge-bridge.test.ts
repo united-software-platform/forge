@@ -22,12 +22,13 @@
 // моста в другом каталоге даёт тот же результат; макет с выводом 2 МиБ;
 // осмотр назначения подкомандой inspect — без обращения к серверу.
 //
-// Задача 5.1 изменения s3-layout-4: доставка читает раскладку 4 — манифест
-// один, в корне адреса models/<проект>/<модель>/, записи — пути от корня
-// бакета; файлы размещаются по правилу раскладки, манифест комплекта мост
-// собирает из манифеста модели и описания упаковки. Ссылка прежних раскладок
-// и иная раскладка отвергаются до записи. Задача 5.2: соответствие моста
-// домену — размещение файлов кейсов равно kitPathOf «Версионирования».
+// Задача 5.1 изменения apply-data-per-project: доставка читает раскладку 5 —
+// манифест один, в корне адреса проекта models/<проект>/, записи — пути от
+// корня бакета; файлы размещаются по правилу раскладки, манифест комплекта
+// мост собирает из манифеста проекта и описания упаковки. Ссылка прежних
+// раскладок — с именем модели — и иная раскладка отвергаются до записи.
+// Задача 5.2: соответствие моста домену — размещение файлов кейсов, включая
+// манифест проекта с двумя моделями, равно kitPathOf «Версионирования».
 
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -252,7 +253,7 @@ interface BridgeCopy {
     region: string;
     service: string;
   }): Record<string, string>;
-  kitPathOf(project: string, model: string, key: string): string;
+  kitPathOf(project: string, key: string): string;
 }
 
 async function importBridge(): Promise<BridgeCopy> {
@@ -501,12 +502,12 @@ test('макет сервера с выводом 2 МиБ: вывод дохо�
 
 // --- Подкоманда deliver: задача 5.1 изменения s3-layout-4 — доставка по ссылке ---
 //
-// Приспособление раскладки 4: Версия модели публикуется в макет S3 так, как
-// её записывает операция «Версионирование» — манифест один, в корне адреса
-// models/<проект>/<модель>/, каждая запись — путь от корня бакета; упаковка —
-// под суммой описания kit/<сумма>/ вне адреса модели. Сценарии: «Комплект
-// скачан», «Правило раскладки», «Манифест комплекта собран», «Файл из области
-// истории», «Файл из области упаковки», «Версия прежней раскладки»,
+// Приспособление раскладки 5: Версия модели проекта публикуется в макет S3 так,
+// как её записывает операция «Версионирование» — манифест один, в корне адреса
+// models/<проект>/, каждая запись — путь от корня бакета; упаковка — под суммой
+// описания kit/<сумма>/ вне адреса проекта. Сценарии: «Комплект скачан»,
+// «Правило раскладки», «Манифест комплекта собран», «Файл из области истории»,
+// «Файл из области упаковки», «Версия прежней раскладки»,
 // «Неподдерживаемая раскладка», «Посторонний файл».
 
 /** Одноразовый рабочий каталог внутри .tmp/ — проект-потребитель. */
@@ -598,10 +599,10 @@ function textFile(path: string, content: string): VersionFile {
   return { path, bytes: Buffer.from(content, 'utf8') };
 }
 
-/** Ссылка на Версию модели раскладки 4: проект, модель, версия прото и сумма манифеста. */
+/** Ссылка на Версию модели проекта раскладки 5: проект, версия прото и сумма
+ *  манифеста — модель ссылка не называет: Версия модели одна на проект. */
 interface Reference {
   project: string;
-  model: string;
   version: string;
   sha256: string;
 }
@@ -749,8 +750,8 @@ async function startS3Mock(options: { readonly deny?: boolean } = {}): Promise<S
 /** Прямое правило раскладки приспособления — ключ от корня бакета по пути
  *  файла в материале: та же раскладка, что пишет операция «Версионирование».
  *  Своя копия правила: посев макета не зависит от кода операции. */
-function storageKeyOf(project: string, model: string, path: string): string {
-  const root = `models/${project}/${model}`;
+function storageKeyOf(project: string, path: string): string {
+  const root = `models/${project}`;
   if (path.startsWith('model/')) {
     return `${root}/model/${path.slice('model/'.length)}`;
   }
@@ -766,12 +767,12 @@ function storageKeyOf(project: string, model: string, path: string): string {
   if (path === 'kit/README.md' || path === 'kit/apply.sh' || path.startsWith('kit/liquibase_libs/')) {
     return `kit/${PACKAGING_SHA}/${path.slice('kit/'.length)}`;
   }
-  throw new Error(`путь вне раскладки 4: ${path}`);
+  throw new Error(`путь вне раскладки 5: ${path}`);
 }
 
 /** Запись файла материала в манифесте: путь от корня бакета, сумма и размер. */
-function entryOf(project: string, model: string, file: VersionFile): ManifestEntry {
-  return { path: storageKeyOf(project, model, file.path), sha256: sha256(file.bytes), size: file.bytes.length };
+function entryOf(project: string, file: VersionFile): ManifestEntry {
+  return { path: storageKeyOf(project, file.path), sha256: sha256(file.bytes), size: file.bytes.length };
 }
 
 /** Описание упаковки kit.json по файлам упаковки. */
@@ -802,38 +803,36 @@ function seedPackaging(mock: S3Mock, files: readonly VersionFile[], description?
 
 /** Запись манифеста в макет руками — приспособление отказов; возвращает
  *  ссылку на записанный манифест. */
-function writeManifest(mock: S3Mock, project: string, model: string, manifest: Record<string, unknown>): Reference {
+function writeManifest(mock: S3Mock, project: string, manifest: Record<string, unknown>): Reference {
   const manifestBytes = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
-  mock.objects.set(`/forge/models/${project}/${model}/manifest.json`, manifestBytes);
-  return { project, model, version: 'v1', sha256: sha256(manifestBytes) };
+  mock.objects.set(`/forge/models/${project}/manifest.json`, manifestBytes);
+  return { project, version: 'v1', sha256: sha256(manifestBytes) };
 }
 
-/** Публикация Версии модели в макет — как её записывает операция
- *  «Версионирование» раскладкой 4: каждый файл — по пути от корня бакета,
- *  манифест — последним в корень адреса models/<проект>/<модель>/.
- *  layout null — манифест без поля раскладки. */
+/** Публикация Версии модели проекта в макет — как её записывает операция
+ *  «Версионирование» раскладкой 5: каждый файл — по пути от корня бакета,
+ *  манифест — последним в корень адреса models/<проект>/. layout null —
+ *  манифест без поля раскладки. */
 function publishVersion(
   mock: S3Mock,
   project: string,
-  model: string,
   files: readonly VersionFile[],
-  layout: number | null = 4,
+  layout: number | null = 5,
 ): Reference {
   for (const file of files) {
-    mock.objects.set(`/forge/${storageKeyOf(project, model, file.path)}`, file.bytes);
+    mock.objects.set(`/forge/${storageKeyOf(project, file.path)}`, file.bytes);
   }
-  return writeManifest(mock, project, model, {
+  return writeManifest(mock, project, {
     project,
-    model,
     version: 'v1',
     ...(layout === null ? {} : { layout }),
-    files: files.map((file) => entryOf(project, model, file)),
+    files: files.map((file) => entryOf(project, file)),
   });
 }
 
-/** Манифест модели из макета — прочитанный и разобранный. */
-function manifestOf(mock: S3Mock, project: string, model: string): { files: ManifestEntry[] } & Record<string, unknown> {
-  return JSON.parse(mock.objects.get(`/forge/models/${project}/${model}/manifest.json`)?.toString('utf8') ?? '{}') as {
+/** Манифест проекта из макета — прочитанный и разобранный. */
+function manifestOf(mock: S3Mock, project: string): { files: ManifestEntry[] } & Record<string, unknown> {
+  return JSON.parse(mock.objects.get(`/forge/models/${project}/manifest.json`)?.toString('utf8') ?? '{}') as {
     files: ManifestEntry[];
   } & Record<string, unknown>;
 }
@@ -842,26 +841,27 @@ function byPath(a: ManifestEntry, b: ManifestEntry): number {
   return a.path < b.path ? -1 : 1;
 }
 
-/** Доставка Версии модели кейса в каталог models/<модель> рабочего каталога. */
+/** Доставка Версии модели проекта кейса в каталог models/<проект> рабочего
+ *  каталога. */
 function deliverCase(mock: S3Mock, reference: Reference, workspace: string, extra: readonly string[] = []): Promise<RunResult> {
-  return deliverBridge({ reference, destination: `models/${reference.model}` }, workspace, s3Env(mock.port), extra);
+  return deliverBridge({ reference, destination: `models/${reference.project}` }, workspace, s3Env(mock.port), extra);
 }
 
 test('Комплект скачан: манифест и каждый файл — по пути манифеста, двоичный драйвер восстановлен, код 0', async () => {
   const mock = await startS3Mock();
   const files = caseFiles();
   seedPackaging(mock, mockPackagingFiles());
-  const reference = publishVersion(mock, CASE.project, CASE.model, files);
+  const reference = publishVersion(mock, CASE.project, files);
   const workspace = makeWorkspace('mock');
   try {
     const result = await deliverCase(mock, reference, workspace);
     assert.equal(result.code, 0, result.stderr);
     const summary = JSON.parse(result.stdout) as DeliverySummary;
-    assert.equal(summary.destination, 'models/achievement-case');
+    assert.equal(summary.destination, 'models/experience');
     assert.deepEqual(summary.removed, []);
     assert.equal(summary.files.length, files.length + 1, 'файлы манифеста и манифест комплекта');
 
-    const root = join(workspace, 'models/achievement-case');
+    const root = join(workspace, 'models/experience');
     assert.deepEqual(await listFiles(root), [
       '.forge-delivery.json',
       'kit/README.md',
@@ -876,11 +876,11 @@ test('Комплект скачан: манифест и каждый файл �
     // Каждый файл читается по пути записи от корня бакета — второго имени у
     // файла нет; манифест — из корня адреса модели, один раз.
     for (const file of files) {
-      const url = `/forge/${storageKeyOf(CASE.project, CASE.model, file.path)}`;
+      const url = `/forge/${storageKeyOf(CASE.project, file.path)}`;
       assert.equal(mock.requests.filter((request) => request.url === url).length, 1, `один запрос: ${file.path}`);
     }
     assert.equal(
-      mock.requests.filter((request) => request.url === '/forge/models/experience/achievement-case/manifest.json').length,
+      mock.requests.filter((request) => request.url === '/forge/models/experience/manifest.json').length,
       1,
       'манифест прочитан один раз',
     );
@@ -903,12 +903,12 @@ test('Правило раскладки: модуль — в model/, дерев�
   seedPackaging(mock, mockPackagingFiles());
   const mapping = textFile('kit/opensearch-mapping/order.json', '{"properties":{"note":{}}}\n');
   const changeset = mockChangesetFile();
-  const reference = publishVersion(mock, CASE.project, CASE.model, [...caseFiles(), changeset, mapping]);
+  const reference = publishVersion(mock, CASE.project, [...caseFiles(), changeset, mapping]);
   const workspace = makeWorkspace('rule');
   try {
     const result = await deliverCase(mock, reference, workspace);
     assert.equal(result.code, 0, result.stderr);
-    const root = join(workspace, 'models/achievement-case');
+    const root = join(workspace, 'models/experience');
     const delivered = await listFiles(root);
     for (const path of [
       'model/buf.yaml',
@@ -933,12 +933,12 @@ test('Манифест комплекта собран: файлы с сумма
   const mock = await startS3Mock();
   const files = caseFiles();
   seedPackaging(mock, mockPackagingFiles());
-  const reference = publishVersion(mock, CASE.project, CASE.model, files);
+  const reference = publishVersion(mock, CASE.project, files);
   const workspace = makeWorkspace('kit-manifest');
   try {
     const result = await deliverCase(mock, reference, workspace);
     assert.equal(result.code, 0, result.stderr);
-    const manifest = JSON.parse(await readFile(join(workspace, 'models/achievement-case/kit/manifest.json'), 'utf8')) as KitManifestJson;
+    const manifest = JSON.parse(await readFile(join(workspace, 'models/experience/kit/manifest.json'), 'utf8')) as KitManifestJson;
 
     // Каждый файл комплекта — путь по правилу раскладки, сумма и размер из
     // манифеста модели; себя манифест не перечисляет.
@@ -950,7 +950,7 @@ test('Манифест комплекта собран: файлы с сумма
     assert.deepEqual(manifest.consumerParameters, MOCK_CONSUMER_PARAMETERS, 'параметры потребителя — из описания упаковки');
     assert.equal(
       manifest.origin,
-      `models/${CASE.project}/${CASE.model}@${reference.sha256}`,
+      `models/${CASE.project}@${reference.sha256}`,
       'происхождение — адрес модели и сумма манифеста из ссылки',
     );
 
@@ -968,19 +968,19 @@ test('Файл из области истории: changeset читается и
   const mock = await startS3Mock();
   seedPackaging(mock, mockPackagingFiles());
   const changeset = mockChangesetFile();
-  const reference = publishVersion(mock, CASE.project, CASE.model, [...caseFiles(), changeset]);
+  const reference = publishVersion(mock, CASE.project, [...caseFiles(), changeset]);
   const workspace = makeWorkspace('history');
   try {
     const result = await deliverCase(mock, reference, workspace);
     assert.equal(result.code, 0, result.stderr);
-    const key = '/forge/models/experience/achievement-case/apply-data/liquibase/changelogs/objects/types/Version20261216000000_create_type_role.sql';
+    const key = '/forge/models/experience/apply-data/liquibase/changelogs/objects/types/Version20261216000000_create_type_role.sql';
     assert.equal(mock.requests.filter((request) => request.url === key).length, 1, 'changeset запрошен из дерева Liquibase по пути манифеста');
     assert.equal(
       mock.requests.some((request) => /\/model\/\d+\/|\/versions\/|\/apply-data\/changelogs\//.test(request.url)),
       false,
       'по путям прежних раскладок запросов не было',
     );
-    const delivered = await readFile(join(workspace, 'models/achievement-case', changeset.path));
+    const delivered = await readFile(join(workspace, 'models/experience', changeset.path));
     assert.ok(delivered.equals(changeset.bytes), 'байты changeset — из дерева Liquibase');
     assert.equal(sha256(delivered), sha256(changeset.bytes), 'сумма равна манифесту');
   } finally {
@@ -992,7 +992,7 @@ test('Файл из области истории: changeset читается и
 test('Файл из области упаковки: инструкция, сценарий и драйвер — из kit/<сумма>/, сумма равна манифесту', async () => {
   const mock = await startS3Mock();
   seedPackaging(mock, mockPackagingFiles());
-  const reference = publishVersion(mock, CASE.project, CASE.model, caseFiles());
+  const reference = publishVersion(mock, CASE.project, caseFiles());
   const workspace = makeWorkspace('packaging');
   try {
     const result = await deliverCase(mock, reference, workspace);
@@ -1000,7 +1000,7 @@ test('Файл из области упаковки: инструкция, сц�
     for (const name of ['README.md', 'apply.sh', 'liquibase_libs/driver.jar']) {
       assert.equal(mock.requests.filter((request) => request.url === `/forge/kit/${PACKAGING_SHA}/${name}`).length, 1, name);
     }
-    const root = join(workspace, 'models/achievement-case');
+    const root = join(workspace, 'models/experience');
     assert.equal(await readFile(join(root, 'kit/README.md'), 'utf8'), MOCK_README.bytes.toString('utf8'), 'инструкция — из каталога упаковки');
     assert.ok((await readFile(join(root, 'kit/liquibase_libs/driver.jar'))).equals(MOCK_JAR), 'драйвер — из каталога упаковки');
     assert.ok((await stat(join(root, 'kit/apply.sh'))).mode & 0o111, 'apply.sh исполняемый');
@@ -1010,16 +1010,17 @@ test('Файл из области упаковки: инструкция, сц�
   }
 });
 
-test('Версия прежней раскладки: ссылка с номером Версии модели и ссылка без проекта — код 4 до чтения S3', async () => {
+test('Версия прежней раскладки: ссылка с моделью, номером Версии модели и ссылка без проекта — код 4 до чтения S3', async () => {
   const mock = await startS3Mock();
   const workspace = makeWorkspace('former');
   try {
     const former = [
+      { project: 'experience', model: 'achievement-case', version: 'v1', sha256: 'a'.repeat(64) },
       { project: 'experience', model: 'achievement-case', version: 2, sha256: 'a'.repeat(64) },
       { model: 'achievement-case', version: 'v1', sha256: 'a'.repeat(64) },
     ];
     for (const reference of former) {
-      const result = await deliverBridge({ reference, destination: 'models/achievement-case' }, workspace, s3Env(mock.port));
+      const result = await deliverBridge({ reference, destination: 'models/experience' }, workspace, s3Env(mock.port));
       assert.equal(result.code, 4, JSON.stringify(reference));
       assert.match(result.stderr, /ссылка — прежней раскладки/);
       assert.match(result.stderr, /обновите Рабочий процесс скриптом установки/);
@@ -1032,20 +1033,20 @@ test('Версия прежней раскладки: ссылка с номер
   }
 });
 
-test('Неподдерживаемая раскладка: манифест называет раскладку 5 и манифест без поля — код 4 до записи, файлы не скачивались', async () => {
+test('Неподдерживаемая раскладка: манифест раскладки 4 и манифест без поля — код 4 до записи, файлы не скачивались', async () => {
   const mock = await startS3Mock();
   seedPackaging(mock, mockPackagingFiles());
   const workspace = makeWorkspace('layout-other');
   try {
     const cases: [number | null, string][] = [
-      [5, 'раскладку 5'],
+      [4, 'раскладку 4'],
       [null, 'раскладку без номера'],
     ];
     for (const [layout, named] of cases) {
-      const reference = publishVersion(mock, CASE.project, CASE.model, caseFiles(), layout);
+      const reference = publishVersion(mock, CASE.project, caseFiles(), layout);
       const result = await deliverCase(mock, reference, workspace);
       assert.equal(result.code, 4, String(layout));
-      assert.match(result.stderr, new RegExp(`манифест модели называет ${named} — мост её не поддерживает`));
+      assert.match(result.stderr, new RegExp(`манифест проекта называет ${named} — мост её не поддерживает`));
       assert.match(result.stderr, /обновите Рабочий процесс скриптом установки/);
     }
     assert.equal(
@@ -1063,7 +1064,7 @@ test('Неподдерживаемая раскладка: манифест на
 test('deliver по умолчаниям координат: порт MINIO_PORT, бакет forge, регион us-east-1', async () => {
   const mock = await startS3Mock();
   seedPackaging(mock, mockPackagingFiles());
-  const reference = publishVersion(mock, CASE.project, CASE.model, caseFiles());
+  const reference = publishVersion(mock, CASE.project, caseFiles());
   const workspace = makeWorkspace('defaults');
   try {
     const env = s3Env(mock.port, {
@@ -1072,10 +1073,10 @@ test('deliver по умолчаниям координат: порт MINIO_PORT,
       FORGE_S3_REGION: undefined,
       MINIO_PORT: String(mock.port),
     });
-    const result = await deliverBridge({ reference, destination: 'models/achievement-case' }, workspace, env);
+    const result = await deliverBridge({ reference, destination: 'models/experience' }, workspace, env);
     assert.equal(result.code, 0, result.stderr);
     assert.deepEqual(mock.violations, [], 'подпись по умолчанию региона сошлась');
-    assert.equal(existsSync(join(workspace, 'models/achievement-case/kit/apply.sh')), true);
+    assert.equal(existsSync(join(workspace, 'models/experience/kit/apply.sh')), true);
   } finally {
     await mock.close();
     rmSync(workspace, { recursive: true, force: true });
@@ -1110,16 +1111,15 @@ test('deliver: учебный проект опубликован в S3 — ко
     const reference = publishVersion(
       mock,
       project,
-      model,
       [...module, ...kit.filter((file) => file.path !== 'manifest.json').map((file) => ({ path: `kit/${file.path}`, bytes: file.bytes }))],
     );
 
-    const result = await deliverBridge({ reference, destination: 'models/example' }, workspace, s3Env(mock.port));
+    const result = await deliverBridge({ reference, destination: 'models/experience' }, workspace, s3Env(mock.port));
     assert.equal(result.code, 0, result.stderr);
     const summary = JSON.parse(result.stdout) as DeliverySummary;
-    assert.equal(summary.destination, 'models/example');
+    assert.equal(summary.destination, 'models/experience');
     assert.deepEqual(summary.removed, []);
-    const root = join(workspace, 'models/example');
+    const root = join(workspace, 'models/experience');
 
     const kitRoot = join(root, 'kit');
     assert.deepEqual(await listFiles(kitRoot), await listFiles(exported));
@@ -1133,7 +1133,7 @@ test('deliver: учебный проект опубликован в S3 — ко
     assert.deepEqual([...deliveredManifest.files].sort(byPath), [...exportManifest.files].sort(byPath));
     assert.deepEqual(deliveredManifest.applyCommands, exportManifest.applyCommands);
     assert.deepEqual(deliveredManifest.consumerParameters, exportManifest.consumerParameters);
-    assert.equal(deliveredManifest.origin, `models/${project}/${model}@${reference.sha256}`);
+    assert.equal(deliveredManifest.origin, `models/${project}@${reference.sha256}`);
     assert.ok((await stat(join(kitRoot, 'apply.sh'))).mode & 0o111, 'apply.sh исполняемый');
     for (const file of module) {
       assert.ok((await readFile(join(root, file.path))).equals(file.bytes), file.path);
@@ -1154,19 +1154,19 @@ test('deliver: учебный проект опубликован в S3 — ко
 test('deliver: сумма манифеста разошлась со ссылкой — код 4, ничего не записано', async () => {
   const mock = await startS3Mock();
   seedPackaging(mock, mockPackagingFiles());
-  const reference = publishVersion(mock, CASE.project, CASE.model, caseFiles());
+  const reference = publishVersion(mock, CASE.project, caseFiles());
   const workspace = makeWorkspace('badsum');
   try {
     const result = await deliverBridge(
-      { reference: { ...reference, sha256: '0'.repeat(64) }, destination: 'models/achievement-case' },
+      { reference: { ...reference, sha256: '0'.repeat(64) }, destination: 'models/experience' },
       workspace,
       s3Env(mock.port),
     );
     assert.equal(result.code, 4);
-    assert.match(result.stderr, /сумма манифеста модели разошлась со ссылкой/);
+    assert.match(result.stderr, /сумма манифеста проекта разошлась со ссылкой/);
     assert.deepEqual(
       mock.requests.map((request) => request.url),
-      ['/forge/models/experience/achievement-case/manifest.json'],
+      ['/forge/models/experience/manifest.json'],
       'прочитан только манифест',
     );
     assert.equal(existsSync(join(workspace, 'models')), false, 'назначение не создано');
@@ -1176,14 +1176,14 @@ test('deliver: сумма манифеста разошлась со ссылк�
   }
 });
 
-test('deliver: Версия модели не опубликована — код 4, ничего не записано', async () => {
+test('deliver: Версия модели проекта не опубликована — код 4, ничего не записано', async () => {
   const mock = await startS3Mock();
   const workspace = makeWorkspace('notpublished');
   try {
-    const reference = { project: CASE.project, model: 'unpublished', version: 'v1', sha256: 'a'.repeat(64) };
+    const reference = { project: 'unpublished', version: 'v1', sha256: 'a'.repeat(64) };
     const result = await deliverBridge({ reference, destination: 'models/unpublished' }, workspace, s3Env(mock.port));
     assert.equal(result.code, 4);
-    assert.match(result.stderr, /Версия модели experience\/unpublished не опубликована: манифеста в корне адреса models\/experience\/unpublished нет/);
+    assert.match(result.stderr, /Версия модели проекта unpublished не опубликована: манифеста в корне адреса models\/unpublished нет/);
     assert.equal(existsSync(join(workspace, 'models')), false);
   } finally {
     await mock.close();
@@ -1191,23 +1191,23 @@ test('deliver: Версия модели не опубликована — ко�
   }
 });
 
-test('deliver: манифест называет другую модель или версию — код 4', async () => {
+test('deliver: манифест называет другой проект или версию — код 4', async () => {
   const mock = await startS3Mock();
   seedPackaging(mock, mockPackagingFiles());
-  const published = publishVersion(mock, CASE.project, CASE.model, caseFiles());
-  const alien = mock.objects.get('/forge/models/experience/achievement-case/manifest.json');
+  const published = publishVersion(mock, CASE.project, caseFiles());
+  const alien = mock.objects.get('/forge/models/experience/manifest.json');
   assert.notEqual(alien, undefined);
-  mock.objects.set('/forge/models/experience/other/manifest.json', alien!);
+  mock.objects.set('/forge/models/other/manifest.json', alien!);
   const workspace = makeWorkspace('alien');
   try {
     const others: Reference[] = [
-      { ...published, model: 'other' },
+      { ...published, project: 'other' },
       { ...published, version: 'v2' },
     ];
     for (const reference of others) {
-      const result = await deliverBridge({ reference, destination: `models/${reference.model}` }, workspace, s3Env(mock.port));
+      const result = await deliverBridge({ reference, destination: `models/${reference.project}` }, workspace, s3Env(mock.port));
       assert.equal(result.code, 4, JSON.stringify(reference));
-      assert.match(result.stderr, /манифест модели называет другой проект, модель или версию/);
+      assert.match(result.stderr, /манифест проекта называет другой проект или версию/);
       assert.equal(existsSync(join(workspace, 'models')), false);
     }
   } finally {
@@ -1219,9 +1219,9 @@ test('deliver: манифест называет другую модель ил�
 test('deliver: файл Версии модели не сходится с манифестом или его нет в S3 — код 4 до записи', async () => {
   const mock = await startS3Mock();
   seedPackaging(mock, mockPackagingFiles());
-  const reference = publishVersion(mock, CASE.project, CASE.model, caseFiles());
+  const reference = publishVersion(mock, CASE.project, caseFiles());
   mock.objects.set(`/forge/kit/${PACKAGING_SHA}/README.md`, Buffer.from('другое содержимое\n', 'utf8'));
-  mock.objects.delete('/forge/models/experience/achievement-case/apply-data/opensearch/v1/order.json');
+  mock.objects.delete('/forge/models/experience/apply-data/opensearch/v1/order.json');
   const workspace = makeWorkspace('corrupt');
   try {
     const result = await deliverCase(mock, reference, workspace);
@@ -1232,7 +1232,7 @@ test('deliver: файл Версии модели не сходится с ма�
     );
     assert.match(
       result.stderr,
-      /файла Версии модели нет в S3: models\/experience\/achievement-case\/apply-data\/opensearch\/v1\/order\.json/,
+      /файла Версии модели нет в S3: models\/experience\/apply-data\/opensearch\/v1\/order\.json/,
     );
     assert.equal(existsSync(join(workspace, 'models')), false);
   } finally {
@@ -1246,14 +1246,14 @@ test('deliver: неполный комплект — код 4 с именами 
   // Нет buf.yaml и файла модели, сценария наката, Index JSON и драйвера.
   const files = [textFile('kit/changelogs/root-changelog.xml', '<root/>\n'), MOCK_README];
   seedPackaging(mock, [MOCK_README]);
-  const reference = publishVersion(mock, CASE.project, CASE.model, files);
+  const reference = publishVersion(mock, CASE.project, files);
   const workspace = makeWorkspace('partial');
   try {
     const result = await deliverCase(mock, reference, workspace);
     assert.equal(result.code, 4);
     for (const missing of [
       'модель: нет buf.yaml',
-      'модель: нет proto/experience/achievement_case/v1/achievement_case.proto',
+      'модель: нет proto-файла в пространстве имён проекта model/proto/experience/',
       'комплект: нет apply.sh',
       'комплект: нет Index JSON в opensearch/',
       'комплект: нет пакетов драйвера в liquibase_libs/',
@@ -1271,16 +1271,16 @@ test('deliver: путь вне правила раскладки и путь ч�
   const mock = await startS3Mock();
   const workspace = makeWorkspace('outside');
   try {
-    publishVersion(mock, CASE.project, CASE.model, caseFiles());
-    const manifest = manifestOf(mock, CASE.project, CASE.model);
+    publishVersion(mock, CASE.project, caseFiles());
+    const manifest = manifestOf(mock, CASE.project);
     // Запись прежней раскладки — черновик в changes/ — и файл внутри файла модуля.
-    const draft = 'models/experience/achievement-case/changes/draft-1/files.json';
+    const draft = 'models/experience/changes/draft-1/files.json';
     const draftBytes = Buffer.from('{}\n', 'utf8');
     const insideBytes = Buffer.from('x', 'utf8');
     mock.objects.set(`/forge/${draft}`, draftBytes);
-    const insideFile = 'models/experience/achievement-case/model/buf.yaml/x';
+    const insideFile = 'models/experience/model/buf.yaml/x';
     mock.objects.set(`/forge/${insideFile}`, insideBytes);
-    const reference = writeManifest(mock, CASE.project, CASE.model, {
+    const reference = writeManifest(mock, CASE.project, {
       ...manifest,
       files: [
         ...manifest.files,
@@ -1290,7 +1290,7 @@ test('deliver: путь вне правила раскладки и путь ч�
     });
     const result = await deliverCase(mock, reference, workspace);
     assert.equal(result.code, 4);
-    assert.ok(result.stderr.includes(`манифест модели: путь вне правила раскладки: ${draft}`), result.stderr);
+    assert.ok(result.stderr.includes(`манифест проекта: путь вне правила раскладки: ${draft}`), result.stderr);
     assert.ok(result.stderr.includes('файл комплекта — каталог другого файла: model/buf.yaml'), result.stderr);
     assert.equal(existsSync(join(workspace, 'models')), false, 'назначение не создано');
   } finally {
@@ -1306,13 +1306,13 @@ test('deliver: упаковка разошлась с описанием kit.jso
   const steps: [string, () => Reference][] = [
     [
       'комплект: файла упаковки нет в манифесте: apply.sh',
-      () => publishVersion(mock, CASE.project, CASE.model, caseFiles().filter((file) => file.path !== MOCK_APPLY.path)),
+      () => publishVersion(mock, CASE.project, caseFiles().filter((file) => file.path !== MOCK_APPLY.path)),
     ],
     [
       'комплект: файл упаковки не назван в описании kit.json: apply.sh',
       () => {
         seedPackaging(mock, mockPackagingFiles(), { ...packagingDescription([MOCK_README]) });
-        return publishVersion(mock, CASE.project, CASE.model, caseFiles());
+        return publishVersion(mock, CASE.project, caseFiles());
       },
     ],
     [
@@ -1321,13 +1321,13 @@ test('deliver: упаковка разошлась с описанием kit.jso
         const description = packagingDescription(mockPackagingFiles());
         description.files = description.files.map((entry) => (entry.path === 'README.md' ? { ...entry, sha256: '0'.repeat(64) } : entry));
         seedPackaging(mock, mockPackagingFiles(), description);
-        return publishVersion(mock, CASE.project, CASE.model, caseFiles());
+        return publishVersion(mock, CASE.project, caseFiles());
       },
     ],
     [
       `комплект: нет описания упаковки kit/${PACKAGING_SHA}/kit.json`,
       () => {
-        const reference = publishVersion(mock, CASE.project, CASE.model, caseFiles());
+        const reference = publishVersion(mock, CASE.project, caseFiles());
         mock.objects.delete(`/forge/kit/${PACKAGING_SHA}/kit.json`);
         return reference;
       },
@@ -1335,10 +1335,10 @@ test('deliver: упаковка разошлась с описанием kit.jso
     [
       'комплект: упаковка названа не одной суммой описания kit/<сумма>/<файл>',
       () => {
-        publishVersion(mock, CASE.project, CASE.model, caseFiles());
-        const manifest = manifestOf(mock, CASE.project, CASE.model);
+        publishVersion(mock, CASE.project, caseFiles());
+        const manifest = manifestOf(mock, CASE.project);
         mock.objects.set(`/forge/kit/${otherSum}/apply.sh`, MOCK_APPLY.bytes);
-        return writeManifest(mock, CASE.project, CASE.model, {
+        return writeManifest(mock, CASE.project, {
           ...manifest,
           files: manifest.files.map((entry) =>
             entry.path === `kit/${PACKAGING_SHA}/apply.sh` ? { ...entry, path: `kit/${otherSum}/apply.sh` } : entry,
@@ -1349,9 +1349,9 @@ test('deliver: упаковка разошлась с описанием kit.jso
     [
       'комплект: манифест не перечисляет упаковку kit/<сумма>/<файл>',
       () => {
-        publishVersion(mock, CASE.project, CASE.model, caseFiles());
-        const manifest = manifestOf(mock, CASE.project, CASE.model);
-        return writeManifest(mock, CASE.project, CASE.model, {
+        publishVersion(mock, CASE.project, caseFiles());
+        const manifest = manifestOf(mock, CASE.project);
+        return writeManifest(mock, CASE.project, {
           ...manifest,
           files: manifest.files.filter((entry) => !entry.path.startsWith('kit/')),
         });
@@ -1375,12 +1375,12 @@ test('deliver: упаковка разошлась с описанием kit.jso
 test('deliver повторно: файл прежней доставки исчезнувший из комплекта удалён, прочие файлы не тронуты', async () => {
   const mock = await startS3Mock();
   seedPackaging(mock, mockPackagingFiles());
-  const reference = publishVersion(mock, CASE.project, CASE.model, caseFiles());
+  const reference = publishVersion(mock, CASE.project, caseFiles());
   const workspace = makeWorkspace('repeat');
   try {
     const first = await deliverCase(mock, reference, workspace);
     assert.equal(first.code, 0, first.stderr);
-    const root = join(workspace, 'models/achievement-case');
+    const root = join(workspace, 'models/experience');
 
     // Прежняя доставка записала файл, которого в новой Версии модели нет; рядом — чужой файл вне model/ и kit/.
     const stale = 'kit/liquibase_libs/old/nested.jar';
@@ -1417,10 +1417,10 @@ test('deliver повторно: файл прежней доставки исч�
 test('Посторонний файл: файлы в назначении, которых доставка не писала, — код 4 до записи, ни один файл не изменён', async () => {
   const mock = await startS3Mock();
   seedPackaging(mock, mockPackagingFiles());
-  const reference = publishVersion(mock, CASE.project, CASE.model, caseFiles());
+  const reference = publishVersion(mock, CASE.project, caseFiles());
   const workspace = makeWorkspace('foreign');
   try {
-    const root = join(workspace, 'models/achievement-case');
+    const root = join(workspace, 'models/experience');
     mkdirSync(join(root, 'kit'), { recursive: true });
     writeFileSync(join(root, 'kit/notes.txt'), 'заметка потребителя');
     // Файл по пути комплекта с чужим содержимым доставка переписала бы — тоже посторонний.
@@ -1442,15 +1442,15 @@ test('Посторонний файл: файлы в назначении, ко�
 test('deliver: назначение — корень модуля buf — код 4 до записи', async () => {
   const mock = await startS3Mock();
   seedPackaging(mock, mockPackagingFiles());
-  const reference = publishVersion(mock, CASE.project, CASE.model, caseFiles());
+  const reference = publishVersion(mock, CASE.project, caseFiles());
   const workspace = makeWorkspace('module-root');
   try {
-    mkdirSync(join(workspace, 'models/achievement-case'), { recursive: true });
-    writeFileSync(join(workspace, 'models/achievement-case/buf.yaml'), 'version: v2\n');
+    mkdirSync(join(workspace, 'models/experience'), { recursive: true });
+    writeFileSync(join(workspace, 'models/experience/buf.yaml'), 'version: v2\n');
     const result = await deliverCase(mock, reference, workspace);
     assert.equal(result.code, 4);
     assert.match(result.stderr, /корень модуля buf/);
-    assert.deepEqual(await listFiles(join(workspace, 'models/achievement-case')), ['buf.yaml'], 'в назначении остался только прежний buf.yaml');
+    assert.deepEqual(await listFiles(join(workspace, 'models/experience')), ['buf.yaml'], 'в назначении остался только прежний buf.yaml');
   } finally {
     await mock.close();
     rmSync(workspace, { recursive: true, force: true });
@@ -1460,18 +1460,18 @@ test('deliver: назначение — корень модуля buf — код
 test('deliver: запись не удалась посреди набора — код 2, файлы доставки убраны', { skip: process.getuid?.() === 0 }, async () => {
   const mock = await startS3Mock();
   seedPackaging(mock, mockPackagingFiles());
-  const reference = publishVersion(mock, CASE.project, CASE.model, caseFiles());
+  const reference = publishVersion(mock, CASE.project, caseFiles());
   const workspace = makeWorkspace('locked');
   // Каталог для Index JSON записан заранее и закрыт на запись: модель и changelog
   // записываются, Index JSON — нет.
-  const locked = join(workspace, 'models/achievement-case/kit/opensearch');
+  const locked = join(workspace, 'models/experience/kit/opensearch');
   mkdirSync(locked, { recursive: true });
   chmodSync(locked, 0o500);
   try {
     const result = await deliverCase(mock, reference, workspace);
     assert.equal(result.code, 2);
     assert.match(result.stderr, /не удалось записать kit\/opensearch\/order\.json/);
-    assert.deepEqual(await listFiles(join(workspace, 'models/achievement-case')), [], 'наполовину записанного набора не осталось');
+    assert.deepEqual(await listFiles(join(workspace, 'models/experience')), [], 'наполовину записанного набора не осталось');
   } finally {
     chmodSync(locked, 0o700);
     await mock.close();
@@ -1482,11 +1482,11 @@ test('deliver: запись не удалась посреди набора — 
 test('deliver: ключи доступа к S3 не заданы — код 3, к S3 обращения не было', async () => {
   const mock = await startS3Mock();
   seedPackaging(mock, mockPackagingFiles());
-  const reference = publishVersion(mock, CASE.project, CASE.model, caseFiles());
+  const reference = publishVersion(mock, CASE.project, caseFiles());
   const workspace = makeWorkspace('nokeys');
   try {
     for (const name of ['FORGE_S3_ACCESS_KEY', 'FORGE_S3_SECRET_KEY']) {
-      const result = await deliverBridge({ reference, destination: 'models/achievement-case' }, workspace, s3Env(mock.port, { [name]: undefined }));
+      const result = await deliverBridge({ reference, destination: 'models/experience' }, workspace, s3Env(mock.port, { [name]: undefined }));
       assert.equal(result.code, 3, name);
       assert.match(result.stderr, new RegExp(name));
     }
@@ -1500,7 +1500,7 @@ test('deliver: ключи доступа к S3 не заданы — код 3, �
 
 test('Доступ не выдан: S3 отказал — код 3, stderr называет причину, ничего не записано', async () => {
   const mock = await startS3Mock({ deny: true });
-  const reference = { project: CASE.project, model: CASE.model, version: 'v1', sha256: '0'.repeat(64) };
+  const reference = { project: CASE.project, version: 'v1', sha256: '0'.repeat(64) };
   const workspace = makeWorkspace('denied');
   try {
     const result = await deliverCase(mock, reference, workspace);
@@ -1520,7 +1520,7 @@ test('deliver: S3 недоступен — код 3 с причиной', async 
   const workspace = makeWorkspace('unreachable');
   try {
     const result = await deliverBridge(
-      { reference: { project: CASE.project, model: CASE.model, version: 'v1', sha256: '0'.repeat(64) }, destination: 'models/achievement-case' },
+      { reference: { project: CASE.project, version: 'v1', sha256: '0'.repeat(64) }, destination: 'models/experience' },
       workspace,
       s3Env(port),
     );
@@ -1535,14 +1535,14 @@ test('deliver: S3 недоступен — код 3 с причиной', async 
 test('deliver: к серверу MCP обращения не было — доставка прошла на закрытом порту сервера', async () => {
   const mock = await startS3Mock();
   seedPackaging(mock, mockPackagingFiles());
-  const reference = publishVersion(mock, CASE.project, CASE.model, caseFiles());
+  const reference = publishVersion(mock, CASE.project, caseFiles());
   const workspace = makeWorkspace('nomcp');
   const port = await freePort();
   try {
     // Токен не задан, адрес сервера закрыт — доставка читает только S3.
     const result = await deliverCase(mock, reference, workspace, ['--http', `127.0.0.1:${port}`]);
     assert.equal(result.code, 0, result.stderr);
-    assert.equal(existsSync(join(workspace, 'models/achievement-case/kit/apply.sh')), true, 'комплект доставлен');
+    assert.equal(existsSync(join(workspace, 'models/experience/kit/apply.sh')), true, 'комплект доставлен');
   } finally {
     await mock.close();
     rmSync(workspace, { recursive: true, force: true });
@@ -1552,7 +1552,7 @@ test('deliver: к серверу MCP обращения не было — дос
 test('deliver: аргументы вне схемы и назначение вне рабочего каталога — код 3', async () => {
   const mock = await startS3Mock();
   seedPackaging(mock, mockPackagingFiles());
-  const reference = publishVersion(mock, CASE.project, CASE.model, caseFiles());
+  const reference = publishVersion(mock, CASE.project, caseFiles());
   const workspace = makeWorkspace('args');
   try {
     for (const args of [
@@ -1561,7 +1561,6 @@ test('deliver: аргументы вне схемы и назначение вн
       { reference, destination: '..' },
       { reference, destination: 'models/../../x' },
       { reference: { ...reference, project: 'Bad' }, destination: 'models/x' },
-      { reference: { ...reference, model: 'Bad' }, destination: 'models/x' },
       { reference: { ...reference, version: '' }, destination: 'models/x' },
       { reference: { ...reference, sha256: 'не сумма' }, destination: 'models/x' },
       'models/x',
@@ -1589,7 +1588,7 @@ test('deliver: аргументы вне схемы и назначение вн
 // --- Соответствие моста домену: задача 5.2 изменения s3-layout-4 -----------------
 
 /** Заглушка клиента S3 кейсов: объекты в памяти — публикация операции
- *  «Версионирование» пишет раскладку 4 настоящим кодом хранилища. */
+ *  «Версионирование» пишет раскладку 5 настоящим кодом хранилища. */
 class CaseS3 implements S3ObjectStore {
   readonly objects = new Map<string, Buffer>();
 
@@ -1616,15 +1615,17 @@ function stored(file: VersionFile): StoredFile {
   return { path: file.path, bytes: file.bytes };
 }
 
-test('Соответствие моста домену: размещение файлов кейсов равно kitPathOf — новая модель, изменённая, с дополнениями mapping', async () => {
+test('Соответствие моста домену: размещение файлов кейсов равно kitPathOf — новая модель, изменённая, с дополнениями mapping, две модели', async () => {
   const bridge = await importBridge();
   const { project } = CASE;
   const csRole = stored(mockChangesetFile());
   const csTable = stored(textFile('kit/changelogs/objects/tables/Version20261220000100_create_table_achievement.sql', '-- таблица\n'));
+  const csUser = stored(textFile('kit/changelogs/objects/tables/Version20261221000000_create_table_user.sql', '-- пользователь\n'));
   const root = stored(textFile('kit/changelogs/root-changelog.xml', '<root/>\n'));
-  const kitFiles = (index: string, mapping?: string): StoredFile[] => [
+  const kitFiles = (index: string, mapping?: string, user?: boolean): StoredFile[] => [
     root,
     stored(textFile('kit/opensearch/achievement_case.json', index)),
+    ...(user === true ? [stored(textFile('kit/opensearch/user.json', '{"u":1}\n'))] : []),
     ...(mapping === undefined ? [] : [stored(textFile('kit/opensearch-mapping/achievement_case.json', mapping))]),
   ];
   const packaging: VersionPackaging = {
@@ -1633,63 +1634,79 @@ test('Соответствие моста домену: размещение ф�
   };
   // Кейсы: новая модель; изменённая — второй changeset дописан, Index JSON
   // перезаписан; с дополнениями mapping — второе Изменение модели несёт
-  // дополнение mapping существующего индекса.
-  const cases: { label: string; model: string; steps: { history: readonly StoredFile[]; kit: readonly StoredFile[] }[] }[] = [
-    { label: 'новая модель', model: 'new-case', steps: [{ history: [csRole], kit: kitFiles('{"a":1}\n') }] },
+  // дополнение mapping существующего индекса; две модели — вторая модель
+  // проекта публикуется в тот же адрес, модуль несёт пакеты обеих.
+  const cases: { label: string; model: string; steps: { module: readonly StoredFile[]; history: readonly StoredFile[]; kit: readonly StoredFile[] }[] }[] = [
+    { label: 'новая модель', model: 'new-case', steps: [{ module: namespaceModelFiles(project, 'new-case').map(stored), history: [csRole], kit: kitFiles('{"a":1}\n') }] },
     {
       label: 'изменённая модель',
       model: 'changed-case',
       steps: [
-        { history: [csRole], kit: kitFiles('{"a":1}\n') },
-        { history: [csRole, csTable], kit: kitFiles('{"a":2}\n') },
+        { module: namespaceModelFiles(project, 'changed-case').map(stored), history: [csRole], kit: kitFiles('{"a":1}\n') },
+        { module: namespaceModelFiles(project, 'changed-case').map(stored), history: [csRole, csTable], kit: kitFiles('{"a":2}\n') },
       ],
     },
     {
       label: 'с дополнениями mapping',
       model: 'mapping-case',
       steps: [
-        { history: [csRole], kit: kitFiles('{"a":1}\n') },
-        { history: [csRole], kit: kitFiles('{"a":1}\n', '{"properties":{"title":{}}}\n') },
+        { module: namespaceModelFiles(project, 'mapping-case').map(stored), history: [csRole], kit: kitFiles('{"a":1}\n') },
+        { module: namespaceModelFiles(project, 'mapping-case').map(stored), history: [csRole], kit: kitFiles('{"a":1}\n', '{"properties":{"title":{}}}\n') },
+      ],
+    },
+    {
+      label: 'две модели проекта',
+      model: 'achievement-case',
+      steps: [
+        { module: namespaceModelFiles(project, 'achievement-case').map(stored), history: [csRole], kit: kitFiles('{"a":1}\n') },
+        {
+          // Модуль проекта один: buf.yaml в одном экземпляре, пакеты обеих
+          // моделей — рядом.
+          module: [
+            ...namespaceModelFiles(project, 'achievement-case'),
+            ...namespaceModelFiles(project, 'user').filter((file) => file.path !== 'model/buf.yaml'),
+          ].map(stored),
+          history: [csRole, csUser],
+          kit: kitFiles('{"a":1}\n', undefined, true),
+        },
       ],
     },
   ];
   for (const item of cases) {
-    const { model } = item;
     const s3 = new CaseS3();
     for (const [key, bytes] of packagingObjects(mockPackagingFiles())) {
       s3.objects.set(key, bytes);
     }
     const storage = new S3ModelStorage(s3);
-    const module = namespaceModelFiles(project, model).map(stored);
     const published: PublishedVersion[] = [];
     for (const step of item.steps) {
-      published.push(await storage.publishVersion({ project, model, history: step.history, files: [...module, ...step.kit], packaging }));
+      published.push(await storage.publishVersion({ project, history: step.history, files: [...step.module, ...step.kit], packaging }));
     }
-    const address = ModelAddress.from(project, model);
+    const address = ModelAddress.from(project);
 
-    // Каждая запись каждого манифеста кейса мост размещает туда же, куда
+    // Каждая запись каждого манифеста проекта мост размещает туда же, куда
     // доменное правило; путь вне правила обе копии отвергают.
     for (const { manifest } of published) {
       assert.equal(manifest.layout, LAYOUT, item.label);
       for (const entry of manifest.files) {
-        assert.equal(bridge.kitPathOf(project, model, entry.path), domainKitPathOf(address, entry.path), `${item.label}: ${entry.path}`);
+        assert.equal(bridge.kitPathOf(project, entry.path), domainKitPathOf(address, entry.path), `${item.label}: ${entry.path}`);
       }
-      const outside = `models/${project}/${model}/changes/draft-1/files.json`;
-      assert.throws(() => bridge.kitPathOf(project, model, outside), /не входит в правило раскладки/);
+      const outside = `models/${project}/changes/draft-1/files.json`;
+      assert.throws(() => bridge.kitPathOf(project, outside), /не входит в правило раскладки/);
       assert.throws(() => domainKitPathOf(address, outside), /не входит в правило раскладки/);
     }
 
-    // Доставка последней Версии модели кейса: перечень доставленного равен
+    // Доставка последней Версии модели проекта: перечень доставленного равен
     // тому, что выводит доменное правило, плюс манифест комплекта.
     const mock = await startS3Mock();
-    const workspace = makeWorkspace(`conformance-${model}`);
+    const workspace = makeWorkspace(`conformance-${item.label.replace(/[^a-z]+/g, '-')}`);
     try {
       for (const [key, bytes] of s3.objects) {
         mock.objects.set(`/forge/${key}`, bytes);
       }
       const last = published[published.length - 1];
-      const reference = { project, model, version: 'v1', sha256: last.manifestSha256 };
-      const result = await deliverBridge({ reference, destination: `models/${model}` }, workspace, s3Env(mock.port));
+      const reference = { project, version: 'v1', sha256: last.manifestSha256 };
+      const result = await deliverBridge({ reference, destination: `models/${project}` }, workspace, s3Env(mock.port));
       assert.equal(result.code, 0, `${item.label}\n${result.stderr}`);
       const summary = JSON.parse(result.stdout) as DeliverySummary;
       const expected = [...last.manifest.files.map((entry) => domainKitPathOf(address, entry.path)), 'kit/manifest.json'];

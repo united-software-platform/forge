@@ -9,16 +9,16 @@
 //   и stderr Инструмента и завершается его кодом; инструмент чтения печатает
 //   результат JSON и завершается нулём;
 // - deliver <аргументы JSON> — доставка Модели данных и комплекта Данных
-//   наката из S3 по ссылке — {reference, destination}: читает манифест модели
-//   в корне адреса models/<проект>/<модель>/, сверяет его сумму со ссылкой,
+//   наката из S3 по ссылке — {reference, destination}: читает манифест
+//   проекта в корне адреса models/<проект>/, сверяет его сумму со ссылкой,
 //   скачивает перечисленные файлы по путям манифеста от корня бакета — модуль
-//   модели, дерево Liquibase, индексы и файлы упаковки — и записывает их в
-//   каталог назначения — model/ и kit/ — по правилу раскладки; манифест
-//   комплекта kit/manifest.json собирает из записей манифеста модели и
-//   описания упаковки; ссылка прежних раскладок и иная раскладка
-//   отвергаются до записи; каждый файл на диске сверяется по SHA-256 с
-//   манифестом модели; к серверу MCP доставка не обращается — ключи доступа
-//   к S3 берутся из окружения;
+//   модели со всеми пакетами проекта, дерево Liquibase, индексы и файлы
+//   упаковки — и записывает их в каталог назначения — model/ и kit/ — по
+//   правилу раскладки; манифест комплекта kit/manifest.json собирает из
+//   записей манифеста проекта и описания упаковки; ссылка прежних раскладок
+//   и иная раскладка отвергаются до записи; каждый файл на диске сверяется
+//   по SHA-256 с манифестом проекта; к серверу MCP доставка не обращается —
+//   ключи доступа к S3 берутся из окружения;
 // - inspect <назначение> — годится ли каталог назначения для доставки, без
 //   обращения к серверу: не корень модуля buf, model/ и kit/ — каталоги.
 // Коды возврата: 0 — выполнено; 1–2 — код вызванного Инструмента; 3 — вызов
@@ -69,8 +69,8 @@ const MODEL_ROOT_FILES = ['buf.yaml'];
 const KIT_REQUIRED_FILES = ['apply.sh', 'README.md', 'changelogs/root-changelog.xml'];
 const KIT_MANIFEST = `${KIT_DIR}/manifest.json`;
 // Раскладка манифеста, которую понимает мост: манифест — один, в корне адреса
-// модели; записи — пути от корня бакета. Прежние раскладки не читаются.
-const LAYOUT = 4;
+// проекта; записи — пути от корня бакета. Прежние раскладки не читаются.
+const LAYOUT = 5;
 // Версия прото — сегмент пути файла модели и индексов.
 const PROTO_VERSION = 'v1';
 // Область упаковки — вне адреса модели: kit/<сумма описания>/<файл>; описание
@@ -80,7 +80,7 @@ const PACKAGING_DESCRIPTION = 'kit.json';
 // Имя проекта и модели — один сегмент; сумма — 64 знака.
 const NAME = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
 const SHA256 = /^[0-9a-f]{64}$/;
-const DELIVERY_ARGS = 'аргументы доставки — JSON-объект с reference ({project, model, version, sha256}) и destination';
+const DELIVERY_ARGS = 'аргументы доставки — JSON-объект с reference ({project, version, sha256}) и destination';
 const UPDATE_WORKFLOW = 'обновите Рабочий процесс скриптом установки из README forge';
 
 /** Ошибка окружения на стороне моста — каталог назначения не записался — код 2. */
@@ -423,12 +423,12 @@ function ancestorDirs(path) {
 /** Правило раскладки — путь файла комплекта из пути манифеста от корня
  *  бакета. Вторая копия правила домена «Версионирования» (kitPathOf): мост
  *  не импортирует код forge, обе копии сверяются тестом соответствия на
- *  манифестах кейсов. Модуль модели — в model/, дерево Liquibase — в
- *  kit/changelogs/, дополнения mapping — в kit/opensearch-mapping/, индексы —
- *  в kit/opensearch/, файлы упаковки kit/<сумма>/<файл> — в kit/.
- *  Путь вне правила — ошибка. */
-export function kitPathOf(project, model, key) {
-  const root = `models/${project}/${model}`;
+ *  манифестах кейсов. Корень адреса — проект: модуль модели со всеми
+ *  пакетами — в model/, дерево Liquibase — в kit/changelogs/, дополнения
+ *  mapping — в kit/opensearch-mapping/, индексы — в kit/opensearch/, файлы
+ *  упаковки kit/<сумма>/<файл> — в kit/. Путь вне правила — ошибка. */
+export function kitPathOf(project, key) {
+  const root = `models/${project}`;
   const prefixes = [
     [`${root}/model/`, `${MODEL_DIR}/`],
     [`${root}/apply-data/liquibase/changelogs/`, `${KIT_DIR}/changelogs/`],
@@ -447,25 +447,29 @@ export function kitPathOf(project, model, key) {
   throw new Error(`путь манифеста не входит в правило раскладки: «${key}»`);
 }
 
-/** Ссылка на Версию модели из аргументов доставки: проект, модель, версия
- *  прото — строка — и сумма манифеста модели. Прав доступа ссылка не несёт.
- *  Ссылка прежних раскладок — Версия модели номером или без проекта —
- *  отвергается до чтения S3. */
+/** Ссылка на Версию модели проекта из аргументов доставки: проект, версия
+ *  прото — строка — и сумма манифеста проекта; Версия модели одна на
+ *  проект, модель ссылка не называет. Прав доступа ссылка не несёт.
+ *  Ссылка прежних раскладок — с именем модели, Версией модели номером или
+ *  без проекта — отвергается до чтения S3. */
 function referenceOf(input) {
   const reference = input?.reference;
   const isName = (value) => typeof value === 'string' && NAME.test(value);
   const hasSum = typeof reference?.sha256 === 'string' && SHA256.test(reference.sha256);
-  const former = Number.isInteger(reference?.version)
-    ? `называет Версию модели номером ${reference.version}`
-    : reference?.project === undefined
-      ? 'не называет проект'
-      : undefined;
-  if (isName(reference?.model) && hasSum && former !== undefined) {
+  const former =
+    reference?.model !== undefined
+      ? 'называет модель'
+      : Number.isInteger(reference?.version)
+        ? `называет Версию модели номером ${reference.version}`
+        : reference?.project === undefined
+          ? 'не называет проект'
+          : undefined;
+  if (hasSum && former !== undefined && (reference?.project === undefined || isName(reference.project))) {
     throw new Rejected(
-      `ссылка — прежней раскладки: ${former}; ссылка раскладки 4 называет проект и версию прото строкой — ${UPDATE_WORKFLOW}`,
+      `ссылка — прежней раскладки: ${former}; ссылка раскладки 5 называет проект и версию прото строкой — ${UPDATE_WORKFLOW}`,
     );
   }
-  if (!isName(reference?.project) || !isName(reference?.model) || typeof reference?.version !== 'string' || reference.version === '' || !hasSum) {
+  if (!isName(reference?.project) || typeof reference?.version !== 'string' || reference.version === '' || !hasSum) {
     throw new Error(`${DELIVERY_ARGS}\n${USAGE}`);
   }
   return reference;
@@ -477,17 +481,17 @@ function referenceOf(input) {
 function acceptManifest(manifest, downloaded) {
   const problems = [];
   if (!Array.isArray(manifest?.files) || manifest.files.length === 0) {
-    throw new Rejected('манифест модели не перечисляет файлов');
+    throw new Rejected('манифест проекта не перечисляет файлов');
   }
   const accepted = [];
   const paths = new Set();
   for (const entry of manifest.files) {
     if (!safeRelative(entry?.path)) {
-      problems.push(`манифест модели: путь вне каталога: ${String(entry?.path)}`);
+      problems.push(`манифест проекта: путь вне каталога: ${String(entry?.path)}`);
       continue;
     }
     if (paths.has(entry.path)) {
-      problems.push(`манифест модели: путь повторяется: ${entry.path}`);
+      problems.push(`манифест проекта: путь повторяется: ${entry.path}`);
       continue;
     }
     const bytes = downloaded.get(entry.path);
@@ -506,11 +510,12 @@ function acceptManifest(manifest, downloaded) {
   return accepted;
 }
 
-/** Полнота комплекта: модуль модели — buf.yaml и файл модели по адресу
- *  пространства имён ссылки — proto/<проект>/<модель>/v1/<модель>.proto;
- *  комплект — корневой changelog, Index JSON, драйвер, инструкция и сценарий
- *  наката в kit/; путь одного файла — не каталог другого. */
-function completenessProblems(kitPaths, namespaceFile) {
+/** Полнота комплекта: модуль модели — buf.yaml и хотя бы один proto-файл
+ *  в пространстве имён проекта — model/proto/<проект>/<модель>/v1/
+ *  <модель>.proto; комплект — корневой changelog, Index JSON, драйвер,
+ *  инструкция и сценарий наката в kit/; путь одного файла — не каталог
+ *  другого. */
+function completenessProblems(kitPaths, project) {
   const paths = new Set(kitPaths);
   const problems = [];
   for (const required of MODEL_ROOT_FILES) {
@@ -518,8 +523,9 @@ function completenessProblems(kitPaths, namespaceFile) {
       problems.push(`модель: нет ${required}`);
     }
   }
-  if (!paths.has(`${MODEL_DIR}/${namespaceFile}`)) {
-    problems.push(`модель: нет ${namespaceFile}`);
+  const protoPrefix = `${MODEL_DIR}/proto/${project.replace(/-/g, '_')}/`;
+  if (![...paths].some((path) => path.startsWith(protoPrefix) && path.endsWith('.proto'))) {
+    problems.push(`модель: нет proto-файла в пространстве имён проекта ${protoPrefix}`);
   }
   for (const required of KIT_REQUIRED_FILES) {
     if (!paths.has(`${KIT_DIR}/${required}`)) {
@@ -595,12 +601,12 @@ async function readPackaging(s3, packagingFiles) {
 }
 
 /** Манифест комплекта собирает мост: файлы комплекта — путь по правилу
- *  раскладки, сумма и размер из манифеста модели; команды наката и параметры
- *  потребителя — из описания упаковки; происхождение — адрес модели и сумма
+ *  раскладки, сумма и размер из манифеста проекта; команды наката и параметры
+ *  потребителя — из описания упаковки; происхождение — адрес проекта и сумма
  *  манифеста из ссылки. Себя не перечисляет, идёт последним. */
 function assembleKitManifest(kitFiles, description, reference) {
   const manifest = {
-    origin: `models/${reference.project}/${reference.model}@${reference.sha256}`,
+    origin: `models/${reference.project}@${reference.sha256}`,
     files: kitFiles.map(({ path, sha256, size }) => ({ path: path.slice(`${KIT_DIR}/`.length), sha256, size })),
     applyCommands: description.applyCommands,
     consumerParameters: description.consumerParameters,
@@ -778,7 +784,7 @@ async function writeDelivery(destRoot, destination, files, reference) {
       throw environmentFailure('сделать исполняемым', `${KIT_DIR}/apply.sh`, error);
     });
 
-    // Сверка: перечитанный с диска файл равен сумме из манифеста модели.
+    // Сверка: перечитанный с диска файл равен сумме из манифеста проекта.
     const mismatched = [];
     for (const file of files) {
       const onDisk = await readFile(join(destRoot, file.path)).catch((error) => {
@@ -851,7 +857,7 @@ async function writeDelivery(destRoot, destination, files, reference) {
   }
 }
 
-// Подкоманда deliver: прочитать манифест модели и файлы из S3 по ссылке,
+// Подкоманда deliver: прочитать манифест проекта и файлы из S3 по ссылке,
 // собрать манифест комплекта, записать в назначение. К серверу MCP доставка
 // не обращается. Всё проверяемое проверяется до первой записи.
 async function runDeliver(rest) {
@@ -863,35 +869,35 @@ async function runDeliver(rest) {
   }
   const reference = referenceOf(input);
   const destination = destinationOf(input.destination);
-  const { project, model } = reference;
-  const addressRoot = `models/${project}/${model}`;
+  const { project } = reference;
+  const addressRoot = `models/${project}`;
 
   const s3 = readS3Environment();
 
-  // Манифест модели замыкает публикацию: один, в корне адреса модели; его
+  // Манифест проекта замыкает публикацию: один, в корне адреса проекта; его
   // сумма — в ссылке.
   const manifestBytes = await s3GetObject(s3, `${addressRoot}/manifest.json`);
   if (manifestBytes === null) {
-    throw new Rejected(`Версия модели ${project}/${model} не опубликована: манифеста в корне адреса ${addressRoot} нет`);
+    throw new Rejected(`Версия модели проекта ${project} не опубликована: манифеста в корне адреса ${addressRoot} нет`);
   }
   if (sha256Hex(manifestBytes) !== reference.sha256) {
-    throw new Rejected('сумма манифеста модели разошлась со ссылкой');
+    throw new Rejected('сумма манифеста проекта разошлась со ссылкой');
   }
   let manifest;
   try {
     manifest = JSON.parse(manifestBytes.toString('utf8'));
   } catch (error) {
-    throw new Rejected(`манифест модели не разбирается: ${error.message}`);
+    throw new Rejected(`манифест проекта не разбирается: ${error.message}`);
   }
 
-  // Раскладка манифеста: мост понимает только раскладку 4 — манифест в корне
-  // адреса, записи — пути от корня бакета. Иная раскладка или без поля —
-  // отказ до записи.
+  // Раскладка манифеста: мост понимает только раскладку 5 — манифест в корне
+  // адреса проекта, записи — пути от корня бакета. Иная раскладка или без
+  // поля — отказ до записи.
   if (manifest?.layout !== LAYOUT) {
-    throw new Rejected(`манифест модели называет раскладку ${manifest?.layout ?? 'без номера'} — мост её не поддерживает; ${UPDATE_WORKFLOW}`);
+    throw new Rejected(`манифест проекта называет раскладку ${manifest?.layout ?? 'без номера'} — мост её не поддерживает; ${UPDATE_WORKFLOW}`);
   }
-  if (manifest.project !== project || manifest.model !== model || manifest.version !== reference.version) {
-    throw new Rejected('манифест модели называет другой проект, модель или версию');
+  if (manifest.project !== project || manifest.version !== reference.version) {
+    throw new Rejected('манифест проекта называет другой проект или версию');
   }
 
   // Скачивание по перечню манифеста — каждый файл по пути записи от корня
@@ -916,13 +922,13 @@ async function runDeliver(rest) {
   for (const file of accepted) {
     let kitPath;
     try {
-      kitPath = kitPathOf(project, model, file.path);
+      kitPath = kitPathOf(project, file.path);
     } catch {
-      problems.push(`манифест модели: путь вне правила раскладки: ${file.path}`);
+      problems.push(`манифест проекта: путь вне правила раскладки: ${file.path}`);
       continue;
     }
     if (kitPaths.has(kitPath) || kitPath === KIT_MANIFEST) {
-      problems.push(`манифест модели: два файла — один путь в комплекте: ${kitPath}`);
+      problems.push(`манифест проекта: два файла — один путь в комплекте: ${kitPath}`);
       continue;
     }
     kitPaths.add(kitPath);
@@ -935,12 +941,10 @@ async function runDeliver(rest) {
   const packaging = await readPackaging(s3, placed.filter((file) => file.path.startsWith(`${PACKAGING_DIR}/`)));
   problems.push(...packaging.problems);
 
-  // Файл модели — по адресу пространства имён ссылки; дефисы имён — подчёркивания.
-  const segment = (value) => value.replace(/-/g, '_');
-  const namespaceFile = `proto/${segment(project)}/${segment(model)}/${PROTO_VERSION}/${segment(model)}.proto`;
-  reject([...problems, ...completenessProblems(placed.map((file) => file.kitPath), namespaceFile)]);
+  // Полнота: proto-файл — в пространстве имён проекта; остальное прежнее.
+  reject([...problems, ...completenessProblems(placed.map((file) => file.kitPath), project)]);
 
-  // Манифест комплекта — последним: из записей манифеста модели, себя не
+  // Манифест комплекта — последним: из записей манифеста проекта, себя не
   // перечисляет.
   const kitFiles = placed
     .filter((file) => file.kitPath.startsWith(`${KIT_DIR}/`))

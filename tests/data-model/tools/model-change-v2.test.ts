@@ -147,7 +147,7 @@ test('в тексте процесса нет запрещённых обращ�
   assert.deepEqual(findForbidden(workflowText), []);
 });
 
-test('открытие и публикация — раскладка 4: сумма манифеста из ответа открытия, строковая версия в ссылке, без номера Версии модели', () => {
+test('открытие и публикация — раскладка 5: сумма манифеста из ответа открытия, строковая версия в ссылке, без номера Версии модели', () => {
   // Задача 7.1 изменения s3-layout-4: номеров Версии модели и файла
   // конфигурации целей в контракте процесса нет.
   assert.equal(workflowText.includes('baseManifestSha256'), true, 'открытие читает сумму манифеста базовой Версии модели');
@@ -200,9 +200,21 @@ test('блок метаданных — валидный YAML', () => {
   assert.equal(typeof meta.args?.destination, 'object', 'args.destination не описан');
   assert.equal(meta.args?.destination?.type, 'string', 'args.destination.type не string');
   assert.equal('required' in (meta.args?.destination ?? {}), false, 'у args.destination нет умолчания в блоке — назначение вычисляет процесс');
-  assert.equal('default' in (meta.args?.destination ?? {}), false, 'умолчание destination — models/<project>/<model>, его вычисляет процесс');
-  // Умолчание назначения вычисляется в теле процесса из проекта и имени модели.
-  assert.equal(workflowText.includes('`models/${'), true, 'умолчание назначения не вычисляется');
+  assert.equal('default' in (meta.args?.destination ?? {}), false, 'умолчание destination — models/<project>, его вычисляет процесс');
+  // Умолчание назначения вычисляется в теле процесса из имени проекта:
+  // комплект и Версия модели — на проект, а не на модель (задача 6.1 изменения apply-data-per-project).
+  assert.equal(workflowText.includes('`models/${consumerProject}`'), true, 'умолчание назначения — адрес проекта models/<project>');
+  assert.equal(workflowText.includes('`models/${consumerProject}/${model}`'), false, 'умолчание назначения больше не зависит от модели');
+  assert.equal(workflowText.includes('Версия модели проекта ${consumerProject}'), true, 'отчёт называет Версию модели проекта');
+});
+
+test('контракт Аналитика: файл модели — <модель>.proto, пакеты других моделей не меняются, имена уникальны в модуле', () => {
+  // Задача 6.3 изменения apply-data-per-project.
+  assert.equal(workflowText.includes('model.proto'), false, 'суффикс model.proto ушёл из сценария: файл модели — <модель>.proto по адресу пакета');
+  assert.equal(workflowText.includes('forge.<имя проекта>'), false, 'оговорка о пакете forge.<имя проекта> снята: пространство имён выводится из записи');
+  assert.equal(workflowText.includes('пакеты других моделей проекта'), true, 'контракт называет пакеты других моделей проекта');
+  assert.equal(workflowText.includes('не меняй'), true, 'контракт запрещает менять пакеты других моделей проекта');
+  assert.equal(workflowText.includes('уникальны во всём модуле'), true, 'контракт требует имена, уникальные во всём модуле');
 });
 
 test('самопроверка: проверяющие функции находят каждое нарушение', () => {
