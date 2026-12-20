@@ -1,27 +1,31 @@
-// Доказательство «рабочая» операции «Версионирование»: на MinIO окружения
-// подготовка ставит правило lifecycle черновиков и упаковку комплекта под
-// суммой описания; открывается Изменение модели с проектом-потребителем,
-// командами формирования строится учебная модель — пространство имён из
-// записи рабочего каталога, — выводятся Данные наката, черновик записывается
-// в S3 с тегом forge-kind=draft, публикация создаёт Версию модели 1
-// раскладки трёх областей — ключи манифеста от корня бакета, комплект
-// по манифесту равен экспорту; повторное открытие получает Версию модели 1
-// как базовую — changeset из истории и состояние из apply-data/<номер>/
-// в base/kit/ без упаковки; Версия модели 2 изменённого черновика держит
-// в истории по одному экземпляру changeset каждой Версии модели, комплект
-// равен экспорту с --base-kit; Версия модели прежней раскладки открытием
-// не читается — отказ с указанием импортировать заново; созданное убирается
-// — и рабочие каталоги, и объекты учебной модели в S3. При недоступном
-// MinIO проверка завершается ошибкой с именем службы.
+// Доказательство «рабочая» операции «Версионирование» (задача 4.5 изменения
+// s3-layout-4): на MinIO окружения подготовка ставит правило lifecycle
+// черновиков и упаковку комплекта под суммой описания; открывается Изменение
+// модели с проектом-потребителем, командами формирования строится учебная
+// модель — пространство имён из записи рабочего каталога, — выводятся Данные
+// наката, черновик записывается в S3 с тегом forge-kind=draft, публикация
+// создаёт Версию модели раскладки 4: дерево Liquibase одним деревом
+// apply-data/liquibase/changelogs/, индексы в apply-data/opensearch/v1/,
+// модуль в model/ без папки версии, манифест в корне адреса, model/latest.json
+// нет. Скачанное дерево накатывается командой Liquibase на пустую базу.
+// Второе Изменение модели: корневой changelog и Index JSON перезаписаны,
+// changeset в дереве в одном экземпляре, комплект по манифесту равен экспорту,
+// прежняя ссылка не доставляется — сумма манифеста разошлась. Публикация
+// против устаревшей базовой суммы отказывает; модель прежней раскладки
+// открытием не читается; созданное убирается — и рабочие каталоги, и объекты
+// учебной модели в S3. При недоступном MinIO проверка завершается ошибкой
+// с именем службы.
 
 import { spawn } from 'node:child_process';
-import { readFile, readdir, rm } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { dirname, join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { EnvironmentError } from '../../../src/data-model/shared/index.ts';
 import { S3Client } from '../../../src/data-model/versioning/infrastructure/s3-client.ts';
 import { amzTimestamp, signS3Request } from '../../../src/data-model/versioning/infrastructure/s3-signature.ts';
 import { readS3Environment } from '../../../src/data-model/versioning/infrastructure/s3-environment.ts';
+import { kitPathOf, ModelAddress } from '../../../src/data-model/versioning/index.ts';
+import { dropDatabase, recreateDatabase, requireSecrets, runLiquibaseUpdate } from '../../support/apply-training-project.ts';
 
 const forgeRoot = resolve(import.meta.dirname, '../../..');
 const CLI = 'src/data-model/versioning/cli.ts';
@@ -29,6 +33,9 @@ const PROJECT = 'forge';
 const MODEL = 'working-check';
 const MODEL_ROOT = `models/${PROJECT}/${MODEL}`;
 const FORMER_MODEL = 'forge-working-check-former';
+const DATABASE_NAME = 'forge_versioning_check';
+/** Каталог скачанного дерева Liquibase — внутри git-ignored .tmp. */
+const TREE_DIR = '.tmp/versioning-working/s3-tree';
 
 function fail(message: string): never {
   console.error(message);
@@ -69,7 +76,7 @@ interface OpenOutput {
   readonly project: string;
   readonly model: string;
   readonly kind: string;
-  readonly baseVersion?: number;
+  readonly baseManifestSha256?: string;
   readonly baseKitDir?: string;
 }
 
@@ -77,19 +84,19 @@ interface PublishOutput {
   readonly status: string;
   readonly project: string;
   readonly model: string;
-  readonly version: number;
-  readonly reference: { readonly project: string; readonly model: string; readonly version: number; readonly sha256: string };
+  readonly version: string;
+  readonly reference: { readonly project: string; readonly model: string; readonly version: string; readonly sha256: string };
 }
 
 interface ManifestEntry {
   readonly path: string;
-  readonly key?: string;
   readonly sha256: string;
   readonly size: number;
 }
 
 interface VersionManifestJson {
   readonly layout?: number;
+  readonly version?: string;
   readonly files: readonly ManifestEntry[];
 }
 
@@ -133,22 +140,83 @@ async function objectTags(s3: S3Client, environment: ReturnType<typeof readS3Env
   return await response.text();
 }
 
+/** Читает манифест в корне адреса модели и сверяет каждый его файл: сумма
+ *  и размер обязаны сойтись; возвращает манифест и его сумму. */
+async function readManifestChecked(s3: S3Client, root: string): Promise<{ manifest: VersionManifestJson; manifestSha256: string }> {
+  const manifestBytes = await s3.getObject(`${root}/manifest.json`);
+  if (manifestBytes === null) {
+    fail(`манифест в корне адреса не найден: ${root}/manifest.json`);
+  }
+  const manifest = JSON.parse(new TextDecoder().decode(manifestBytes)) as VersionManifestJson;
+  if (manifest.layout !== 4) {
+    fail(`манифест не называет раскладку 4: ${String(manifest.layout)}`);
+  }
+  for (const entry of manifest.files) {
+    const bytes = await s3.getObject(entry.path);
+    if (bytes === null || sha256(bytes) !== entry.sha256 || bytes.length !== entry.size) {
+      fail(`файл Версии модели не сходится с манифестом: ${entry.path}`);
+    }
+  }
+  return { manifest, manifestSha256: sha256(manifestBytes) };
+}
+
+/** Скачивает дерево Liquibase Версии модели в каталог — root-changelog.xml
+ *  и objects/ рядом, как лежат в S3. */
+async function downloadLiquibaseTree(s3: S3Client, root: string, manifest: VersionManifestJson, target: string): Promise<void> {
+  await rm(target, { recursive: true, force: true });
+  for (const entry of manifest.files) {
+    if (!entry.path.startsWith(`${root}/apply-data/liquibase/changelogs/`)) continue;
+    const bytes = await s3.getObject(entry.path);
+    if (bytes === null) {
+      fail(`файл дерева Liquibase не читается: ${entry.path}`);
+    }
+    const file = join(target, entry.path.slice(`${root}/apply-data/liquibase/changelogs/`.length));
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, bytes);
+  }
+}
+
 /** Сверка комплекта по манифесту с экспортом комплекта рабочего каталога:
- *  перечень экспорта без манифеста комплекта входит в манифест с путями
- *  комплекта. README.md и manifest.json комплекта несут происхождение
- *  или собираются из описания упаковки, — поэтому сверяются перечни,
- *  а не суммы. */
-function checkKitAgainstExport(manifest: VersionManifestJson, exported: ExportDocument, version: number): void {
+ *  каждый файл экспорта входит в манифест — данные путём от корня бакета
+ *  по правилу раскладки, упаковка — путём kit/<сумма>/<файл>; манифест
+ *  комплекта собирает мост, README.md — из описания упаковки, поэтому
+ *  сверяются перечни, а не суммы. */
+function checkKitAgainstExport(address: ModelAddress, manifest: VersionManifestJson, exported: ExportDocument, packagingSha: string): void {
   for (const file of exported.files.filter((item) => item.path !== 'manifest.json')) {
-    if (!manifest.files.some((item) => item.path === `kit/${file.path}`)) {
-      fail(`файл экспорта не попал в комплект Версии модели ${version}: ${file.path}`);
+    const expectedKey = isPackagingPath(file.path)
+      ? `kit/${packagingSha}/${file.path}`
+      : kitToStorageKey(address, `kit/${file.path}`);
+    if (!manifest.files.some((item) => item.path === expectedKey)) {
+      fail(`файл экспорта не попал в комплект Версии модели: ${file.path}`);
     }
   }
 }
 
+/** Файл упаковки комплекта: инструкция, сценарий наката и пакеты драйвера. */
+function isPackagingPath(path: string): boolean {
+  return path === 'README.md' || path === 'apply.sh' || path.startsWith('liquibase_libs/');
+}
+
+/** Прямое правило раскладки для путей комплекта — копия storageKeyOf
+ *  домена: доказательство не импортирует внутренние файлы операции. */
+function kitToStorageKey(address: ModelAddress, path: string): string {
+  if (path.startsWith('kit/changelogs/')) {
+    return `${address.root}/apply-data/liquibase/changelogs/${path.slice('kit/changelogs/'.length)}`;
+  }
+  if (path.startsWith('kit/opensearch-mapping/')) {
+    return `${address.root}/apply-data/opensearch/v1/mapping/${path.slice('kit/opensearch-mapping/'.length)}`;
+  }
+  if (path.startsWith('kit/opensearch/')) {
+    return `${address.root}/apply-data/opensearch/v1/${path.slice('kit/opensearch/'.length)}`;
+  }
+  return path;
+}
+
 async function main(): Promise<void> {
+  requireSecrets();
   const environment = readS3Environment(process.env);
   const s3 = new S3Client(environment);
+  const address = ModelAddress.from(PROJECT, MODEL);
   const createdObjects: string[] = [];
 
   try {
@@ -214,7 +282,7 @@ async function main(): Promise<void> {
     }
 
     // 3. Черновик записан в S3 — каждый объект с тегом forge-kind=draft;
-    //    публикация создала Версию модели 1 раскладки трёх областей.
+    //    публикация создала Версию модели раскладки 4.
     await versioning(['save', '--work', workDir]);
     for (const draftKey of [`${MODEL_ROOT}/changes/${openOutput.changeId}/model/${modelFile}`, `${MODEL_ROOT}/changes/${openOutput.changeId}/files.json`]) {
       const tags = await objectTags(s3, environment, draftKey);
@@ -224,114 +292,99 @@ async function main(): Promise<void> {
     }
     const published = await versioning(['publish', '--work', workDir]);
     const publishOutput = JSON.parse(published.stdout) as PublishOutput;
-    if (publishOutput.version !== 1 || publishOutput.reference.project !== PROJECT) {
-      fail(`первой ожидалась Версия модели 1 со ссылкой на проект, получено: ${published.stdout}`);
+    if (publishOutput.version !== 'v1' || publishOutput.reference.project !== PROJECT || publishOutput.reference.sha256 === '') {
+      fail(`ожидалась публикация с версией v1 и ссылкой на проект, получено: ${published.stdout}`);
     }
 
-    // 4. Скачанное по манифесту равно рабочему каталогу и экспорту:
-    //    манифест раскладки 3 — ключи от корня бакета, каждый файл читается
-    //    по ключу с суммой манифеста, model/ — с каталогом, changeset —
-    //    из истории наката apply-data/changelogs/, упаковка — из kit/<сумма>/
-    //    без записи публикацией.
-    const latestBytes = await s3.getObject(`${MODEL_ROOT}/model/latest.json`);
-    if (latestBytes === null) {
-      fail('model/latest.json не найден после публикации');
+    // 4. Дерево раскладки 4: манифест в корне адреса, дерево Liquibase
+    //    одним деревом, индексы в opensearch/v1/, модуль в model/ без папки
+    //    версии, model/latest.json нет.
+    const { manifest, manifestSha256 } = await readManifestChecked(s3, MODEL_ROOT);
+    if (manifestSha256 !== publishOutput.reference.sha256) {
+      fail('сумма манифеста в корне адреса разошлась со ссылкой публикации');
     }
-    const latest = JSON.parse(new TextDecoder().decode(latestBytes)) as { version: number; manifestSha256: string };
-    if (latest.manifestSha256 !== publishOutput.reference.sha256) {
-      fail('сумма манифеста из model/latest.json разошлась со ссылкой публикации');
+    if (manifest.version !== 'v1') {
+      fail(`манифест не называет версию v1: ${String(manifest.version)}`);
     }
-    const manifestBytes = await s3.getObject(`${MODEL_ROOT}/model/1/manifest.json`);
-    if (manifestBytes === null) {
-      fail('манифест версии не найден после публикации');
+    if ((await s3.getObject(`${MODEL_ROOT}/model/latest.json`)) !== null) {
+      fail('model/latest.json записан — раскладки 4 его не пишет');
     }
-    if (sha256(manifestBytes) !== latest.manifestSha256) {
-      fail('манифест версии не сходится с суммой из model/latest.json');
-    }
-    const manifest = JSON.parse(new TextDecoder().decode(manifestBytes)) as VersionManifestJson;
-    if (manifest.layout !== 3) {
-      fail(`манифест Версии модели 1 не называет раскладку 3: ${String(manifest.layout)}`);
-    }
-    if (manifest.files.length === 0) {
-      fail('манифест версии пуст');
-    }
-    const v1Files = new Map<string, Uint8Array>();
     for (const entry of manifest.files) {
-      if (typeof entry.key !== 'string' || entry.key === '') {
-        fail(`запись манифеста раскладки 3 без ключа: ${entry.path}`);
+      if (entry.path.startsWith(`${MODEL_ROOT}/model/`) && /\/model\/v?\d+\//.test(entry.path)) {
+        fail(`у модуля модели появилась папка версии: ${entry.path}`);
       }
-      const bytes = await s3.getObject(entry.key);
-      if (bytes === null || sha256(bytes) !== entry.sha256) {
-        fail(`файл версии не сходится с манифестом: ${entry.path} → ${entry.key}`);
+      // Каждая запись — путь от корня бакета: область модели или упаковка
+      // kit/<сумма>/; путей материала комплекта (kit/changelogs/…) в манифесте
+      // нет — у файла одно имя.
+      if (!entry.path.startsWith(`${MODEL_ROOT}/`) && !/^kit\/[0-9a-f]{64}\//.test(entry.path)) {
+        fail(`запись манифеста не путём от корня бакета: ${entry.path}`);
       }
-      v1Files.set(entry.path, bytes);
-      if (entry.path.startsWith('model/')) {
-        const onDisk = await readFile(join(workAbs, entry.path.slice('model/'.length)));
-        if (!onDisk.equals(bytes)) {
-          fail(`файл model/ версии отличается от рабочего каталога: ${entry.path}`);
+      if (entry.path.startsWith(`${MODEL_ROOT}/model/`)) {
+        const onDisk = await readFile(join(workAbs, entry.path.slice(`${MODEL_ROOT}/model/`.length)));
+        const bytes = await s3.getObject(entry.path);
+        if (bytes === null || !onDisk.equals(bytes)) {
+          fail(`файл model/ Версии модели отличается от рабочего каталога: ${entry.path}`);
         }
       }
-      if (entry.path.startsWith('kit/changelogs/objects/') && !entry.key.startsWith(`${MODEL_ROOT}/apply-data/changelogs/objects/`)) {
-        fail(`changeset не в истории наката: ${entry.path} → ${entry.key}`);
-      }
-      if (entry.path === 'kit/changelogs/root-changelog.xml' && entry.key !== `${MODEL_ROOT}/apply-data/1/changelogs/root-changelog.xml`) {
-        fail(`корневой changelog не в состоянии Версии модели: ${entry.key}`);
-      }
-      if (entry.path === 'kit/manifest.json' && entry.key !== `${MODEL_ROOT}/apply-data/1/kit-manifest.json`) {
-        fail(`манифест комплекта не в состоянии Версии модели: ${entry.key}`);
-      }
-      if ((entry.path === 'kit/README.md' || entry.path === 'kit/apply.sh') && entry.key !== `kit/${current.sha256}/${entry.path.slice('kit/'.length)}`) {
-        fail(`упаковка не ключом каталога под суммой: ${entry.path} → ${entry.key}`);
-      }
     }
-    const csEntry = manifest.files.find((entry) => entry.path.startsWith('kit/changelogs/objects/'));
+    const csEntry = manifest.files.find((entry) => entry.path.startsWith(`${MODEL_ROOT}/apply-data/liquibase/changelogs/objects/`));
     if (csEntry === undefined) {
-      fail('в Версии модели 1 нет changeset — история наката не создана');
+      fail('в Версии модели нет changeset — дерево Liquibase не создано');
     }
-    if (!manifest.files.some((entry) => entry.path === 'kit/changelogs/root-changelog.xml')) {
-      fail('в Версии модели нет комплекта Данных наката — корневого changelog');
+    if (!manifest.files.some((entry) => entry.path === `${MODEL_ROOT}/apply-data/liquibase/changelogs/root-changelog.xml`)) {
+      fail('в дереве Liquibase нет корневого changelog рядом с objects/');
+    }
+    if (!manifest.files.some((entry) => entry.path === `${MODEL_ROOT}/apply-data/opensearch/v1/order.json`)) {
+      fail('в Версии модели нет Index JSON в opensearch/v1/');
     }
     const export1Run = await run('src/data-model/apply/cli.ts', [workAbs, 'export', '--stdout']);
     if (export1Run.code !== 0) {
       fail(`экспорт комплекта дал код ${export1Run.code}: ${export1Run.stderr}`);
     }
-    checkKitAgainstExport(manifest, JSON.parse(export1Run.stdout) as ExportDocument, 1);
+    checkKitAgainstExport(address, manifest, JSON.parse(export1Run.stdout) as ExportDocument, current.sha256);
 
-    // 5. Повторное открытие — изменённое, с базовой Версией модели 1,
-    //    модуль равен опубликованному, комплект базовой Версии — в base/kit/:
-    //    changeset из истории, состояние из apply-data/<номер>/, без упаковки.
+    // 5. Накат скачанного дерева командой Liquibase на пустую базу: дерево
+    //    в S3 само работает — корень и objects/ рядом.
+    await downloadLiquibaseTree(s3, MODEL_ROOT, manifest, join(forgeRoot, TREE_DIR, 'changelogs'));
+    await recreateDatabase(DATABASE_NAME);
+    const treeUpdate = await runLiquibaseUpdate(join(forgeRoot, TREE_DIR, 'changelogs', 'root-changelog.xml'), DATABASE_NAME);
+    if (treeUpdate !== 0) {
+      fail('накат скачанного дерева Liquibase на пустую базу не прошёл');
+    }
+    await dropDatabase(DATABASE_NAME);
+
+    // 6. Повторное открытие — изменённое, с суммой манифеста базовой Версии
+    //    модели, модуль равен опубликованному, комплект — в base/kit/.
     const reopened = await versioning(['open', '--project', PROJECT, '--model', MODEL]);
     const reopenOutput = JSON.parse(reopened.stdout) as OpenOutput;
-    if (reopenOutput.kind !== 'changed' || reopenOutput.baseVersion !== 1) {
+    if (reopenOutput.kind !== 'changed' || reopenOutput.baseManifestSha256 !== manifestSha256) {
       fail(`повторное открытие вернуло неожиданный результат: ${reopened.stdout}`);
     }
     const reopenedModel = await readFile(join(forgeRoot, reopenOutput.workDir, modelFile));
-    const storedModel = v1Files.get(`model/${modelFile}`);
-    if (storedModel === undefined || !reopenedModel.equals(storedModel)) {
-      fail('модуль базовой версии не скачан в новый рабочий каталог');
+    const storedModel = await s3.getObject(`${MODEL_ROOT}/model/${modelFile}`);
+    if (storedModel === null || !reopenedModel.equals(storedModel)) {
+      fail('модуль базовой Версии модели не скачан в новый рабочий каталог');
     }
     if (reopenOutput.baseKitDir === undefined) {
       fail(`открытие изменённого не назвало путь комплекта базовой Версии модели: ${reopened.stdout}`);
     }
     const baseKitChangelog = await readFile(join(forgeRoot, reopenOutput.baseKitDir, 'changelogs', 'root-changelog.xml'));
-    const storedKitChangelog = v1Files.get('kit/changelogs/root-changelog.xml');
-    if (storedKitChangelog === undefined || !baseKitChangelog.equals(storedKitChangelog)) {
+    const storedKitChangelog = await s3.getObject(`${MODEL_ROOT}/apply-data/liquibase/changelogs/root-changelog.xml`);
+    if (storedKitChangelog === null || !baseKitChangelog.equals(storedKitChangelog)) {
       fail('комплект базовой Версии модели не скачан в base/kit/');
     }
-    const baseKitChangeset = await readFile(join(forgeRoot, reopenOutput.baseKitDir, csEntry.path.slice('kit/'.length)));
-    const storedChangeset = v1Files.get(csEntry.path);
-    if (storedChangeset === undefined || !baseKitChangeset.equals(storedChangeset)) {
-      fail('changeset истории наката не скачан в base/kit/');
+    const baseKitChangeset = await readFile(join(forgeRoot, reopenOutput.baseKitDir, csEntry.path.slice(`${MODEL_ROOT}/apply-data/liquibase/`.length)));
+    const storedChangeset = await s3.getObject(csEntry.path);
+    if (storedChangeset === null || !baseKitChangeset.equals(storedChangeset)) {
+      fail('changeset дерева Liquibase не скачан в base/kit/');
     }
     const baseKitDriver = await readdir(join(forgeRoot, reopenOutput.baseKitDir, 'liquibase_libs')).then(() => true, () => false);
     if (baseKitDriver) {
       fail('в base/kit/ скачан драйвер — комплект базовой Версии модели должен быть без упаковки');
     }
 
-    // 6. Изменённый черновик: дополнение модели, вывод дополнений с базовым
-    //    комплектом, публикация Версии модели 2; комплект Версии 2 содержит
-    //    changeset Версии 1 на прежних путях и дополнения рядом, равен
-    //    экспорту с --base-kit.
+    // 7. Изменённый черновик: дополнение модели, вывод дополнений с базовым
+    //    комплектом, публикация заменяет действующую Версию модели.
     const formation2 = [
       ['add-enum-value', 'OrderStatus', 'REFUNDED'],
       ['add-attribute', 'Customer', 'vip:bool', '--optional'],
@@ -361,59 +414,45 @@ async function main(): Promise<void> {
     await versioning(['save', '--work', reopenOutput.workDir]);
     const published2 = await versioning(['publish', '--work', reopenOutput.workDir]);
     const publish2Output = JSON.parse(published2.stdout) as PublishOutput;
-    if (publish2Output.version !== 2) {
-      fail(`второй ожидалась Версия модели 2, получена ${publish2Output.version}`);
+    if (publish2Output.version !== 'v1') {
+      fail(`ожидалась версия v1, получена ${String(publish2Output.version)}`);
+    }
+    if (publish2Output.reference.sha256 === publishOutput.reference.sha256) {
+      fail('ссылка второй публикации равна первой — Версия модели не заменилась');
     }
 
-    // 7. Комплект Версии 2 накопительный: changeset Версии 1 на прежних
-    //    путях с теми же байтами и тем же ключом истории, дополнения рядом,
-    //    состояние — в apply-data/2/; в истории — по одному экземпляру
-    //    changeset каждой Версии модели; Index JSON каждой Версии модели —
-    //    свой; равен экспорту с --base-kit.
-    const manifest2Bytes = await s3.getObject(`${MODEL_ROOT}/model/2/manifest.json`);
-    if (manifest2Bytes === null) {
-      fail('манифест версии 2 не найден');
+    // 8. Вторая публикация: корневой changelog и Index JSON перезаписаны,
+    //    changeset в дереве в одном экземпляре, комплект равен экспорту,
+    //    прежняя ссылка не доставляется — сумма манифеста разошлась.
+    const second = await readManifestChecked(s3, MODEL_ROOT);
+    const manifest2 = second.manifest;
+    const changelog2 = await s3.getObject(`${MODEL_ROOT}/apply-data/liquibase/changelogs/root-changelog.xml`);
+    if (changelog2 === null || !Buffer.from(changelog2).equals(await readFile(join(forgeRoot, reopenOutput.workDir, 'apply-data', 'changelogs', 'root-changelog.xml')))) {
+      fail('корневой changelog не перезаписан публикацией дополнений');
     }
-    const manifest2 = JSON.parse(new TextDecoder().decode(manifest2Bytes)) as VersionManifestJson;
-    if (manifest2.layout !== 3) {
-      fail(`манифест Версии модели 2 не называет раскладку 3: ${String(manifest2.layout)}`);
+    const index2 = await s3.getObject(`${MODEL_ROOT}/apply-data/opensearch/v1/order.json`);
+    const indexOnDisk = await readFile(join(forgeRoot, reopenOutput.workDir, 'apply-data', 'opensearch', 'order.json'));
+    if (index2 === null || !Buffer.from(index2).equals(indexOnDisk)) {
+      fail('Index JSON не перезаписан публикацией дополнений');
+    }
+    const treeObjects = manifest2.files
+      .filter((entry) => entry.path.startsWith(`${MODEL_ROOT}/apply-data/liquibase/changelogs/objects/`))
+      .map((entry) => entry.path);
+    if (new Set(treeObjects).size !== treeObjects.length) {
+      fail('в манифесте changeset перечислены по два раза — дерево продублировано');
     }
     for (const entry of manifest.files) {
-      if (!entry.path.startsWith('kit/changelogs/objects/')) continue;
+      if (!entry.path.startsWith(`${MODEL_ROOT}/apply-data/liquibase/changelogs/objects/`)) continue;
       const inV2 = manifest2.files.find((item) => item.path === entry.path);
       if (inV2 === undefined || inV2.sha256 !== entry.sha256) {
-        fail(`changeset Версии 1 не перешёл в комплект Версии 2 на прежнем пути: ${entry.path}`);
-      }
-      if (inV2.key !== entry.key) {
-        fail(`ключ changeset Версии 2 разошёлся с Версией 1 — история перестала быть общей: ${entry.path}`);
+        fail(`changeset первой публикации не перешёл в дерево на прежнем пути: ${entry.path}`);
       }
     }
-    const v2ChangesetPaths = manifest2.files.filter((entry) => entry.path.startsWith('kit/changelogs/objects/')).map((entry) => entry.path);
-    if (new Set(v2ChangesetPaths).size !== v2ChangesetPaths.length) {
-      fail('в манифесте Версии модели 2 changeset перечислены по два раза — история продублирована');
+    if (!manifest2.files.some((entry) => entry.path.startsWith(`${MODEL_ROOT}/apply-data/opensearch/v1/mapping/`))) {
+      fail('в Версии модели нет дополнений mapping');
     }
-    if (!manifest2.files.some((entry) => entry.path.startsWith('kit/changelogs/objects/types/') && entry.path.includes('add_value_order_status_refunded'))) {
-      fail('в комплекте Версии 2 нет changeset дополнения значения перечисления');
-    }
-    if (!manifest2.files.some((entry) => entry.path.startsWith('kit/opensearch-mapping/'))) {
-      fail('в комплекте Версии 2 нет дополнений mapping');
-    }
-    for (const entry of manifest2.files) {
-      if (typeof entry.key !== 'string' || entry.key === '') {
-        fail(`запись манифеста раскладки 3 без ключа: ${entry.path}`);
-      }
-      const bytes = await s3.getObject(entry.key);
-      if (bytes === null || sha256(bytes) !== entry.sha256) {
-        fail(`файл версии 2 не сходится с манифестом: ${entry.path} → ${entry.key}`);
-      }
-    }
-    const index1 = manifest.files.find((entry) => entry.path === 'kit/opensearch/order.json');
-    const index2 = manifest2.files.find((entry) => entry.path === 'kit/opensearch/order.json');
-    if (index1 === undefined || index2 === undefined || index1.key === index2.key) {
-      fail('Index JSON Версий 1 и 2 делят один ключ — состояние перестало быть на Версию модели');
-    }
-    if (index2.key !== `${MODEL_ROOT}/apply-data/2/opensearch/order.json`) {
-      fail(`Index JSON Версии 2 не в состоянии apply-data/2/: ${index2?.key}`);
+    if (!manifest2.files.some((entry) => entry.path.includes('add_value_order_status_refunded'))) {
+      fail('в дереве нет changeset дополнения значения перечисления');
     }
     const exportRun = await run('src/data-model/apply/cli.ts', [
       join(forgeRoot, reopenOutput.workDir),
@@ -425,83 +464,86 @@ async function main(): Promise<void> {
     if (exportRun.code !== 0) {
       fail(`экспорт с базовым комплектом дал код ${exportRun.code}: ${exportRun.stderr}`);
     }
-    checkKitAgainstExport(manifest2, JSON.parse(exportRun.stdout) as ExportDocument, 2);
+    checkKitAgainstExport(address, manifest2, JSON.parse(exportRun.stdout) as ExportDocument, current.sha256);
+    // Прежняя ссылка не доставляется: её сумма манифеста разошлась
+    // с манифестом в корне адреса.
+    if (publishOutput.reference.sha256 === second.manifestSha256) {
+      fail('сумма манифеста не изменилась — прежняя ссылка доставлялась бы');
+    }
 
-    // 8. Публикация против устаревшей базовой версии отказывает: третье
-    //    открытие имеет базовую версию 2; подменяем запись на версию 1 —
-    //    после публикации Версии модели 2 это устаревшая база, публикация
-    //    отказывает кодом 1 без записи в S3.
+    // 9. Публикация против устаревшей базовой суммы отказывает: третье
+    //    открытие имеет действующую сумму; подменяем запись на прежнюю —
+    //    публикация отказывает кодом 1 без записи в S3.
     const third = await versioning(['open', '--project', PROJECT, '--model', MODEL]);
     const thirdOutput = JSON.parse(third.stdout) as OpenOutput;
-    if (thirdOutput.kind !== 'changed' || thirdOutput.baseVersion !== 2) {
-      fail(`третье открытие ждало базовую версию 2: ${third.stdout}`);
+    if (thirdOutput.kind !== 'changed' || thirdOutput.baseManifestSha256 !== second.manifestSha256) {
+      fail(`третье открытие ждало действующую сумму манифеста: ${third.stdout}`);
     }
     const thirdRecord = join(forgeRoot, thirdOutput.workDir, '.forge-work.json');
     const record = JSON.parse(await readFile(thirdRecord, 'utf8')) as Record<string, unknown>;
-    record.baseVersion = 1;
-    await (await import('node:fs/promises')).writeFile(thirdRecord, `${JSON.stringify(record)}\n`, 'utf8');
+    record.baseManifestSha256 = manifestSha256;
+    await writeFile(thirdRecord, `${JSON.stringify(record)}\n`, 'utf8');
     const stalePublish = await run('src/data-model/versioning/cli.ts', ['publish', '--work', thirdOutput.workDir]);
-    if (stalePublish.code !== 1 || !/базовая Версия модели 1 не последняя — опубликована Версия модели 2/.test(stalePublish.stderr)) {
+    if (stalePublish.code !== 1 || !/базовая Версия модели не последняя/.test(stalePublish.stderr)) {
       fail(`публикация устаревшего черновика: ожидался код 1 и причина, получен ${stalePublish.code}: ${stalePublish.stderr}`);
     }
-    const staleLatest = JSON.parse(new TextDecoder().decode(await s3.getObject(`${MODEL_ROOT}/model/latest.json`) ?? new Uint8Array())) as { version: number };
-    if (staleLatest.version !== 2) {
-      fail(`model/latest.json изменился после отказа публикации: ${staleLatest.version}`);
+    const staleManifest = await s3.getObject(`${MODEL_ROOT}/manifest.json`);
+    if (staleManifest === null || sha256(staleManifest) !== second.manifestSha256) {
+      fail('манифест изменился после отказа публикации');
     }
 
     await versioning(['clean', '--work', thirdOutput.workDir]);
     await versioning(['clean', '--work', reopenOutput.workDir]);
     await versioning(['clean', '--work', workDir]);
 
-    // 9. Версия модели прежней раскладки: записывается проверкой прямо
-    //    в прежнем виде — комплект целиком в области версии, манифест без
-    //    поля раскладки, latest.json прежнего места — и открытием
-    //    не читается: отказ кодом 2 с указанием импортировать заново.
+    // 10. Версия модели прежней раскладки: записывается проверкой прямо
+    //     в прежнем виде — манифест в model/<номер>/, latest.json —
+    //     и открытием не читается: модель без манифеста в корне адреса
+    //     открывается как новое Изменение модели, прежние объекты не тронуты.
     const formerManifest = {
       model: FORMER_MODEL,
       version: 1,
-      files: manifest.files.map((entry) => ({ path: entry.path, sha256: entry.sha256, size: entry.size })),
+      layout: 3,
+      files: manifest.files.map((entry) => ({ path: kitPathOf(address, entry.path), key: entry.path, sha256: entry.sha256, size: entry.size })),
     };
     const formerManifestBytes = encode(`${JSON.stringify(formerManifest, null, 2)}\n`);
-    await s3.putObject(`models/${FORMER_MODEL}/versions/1/manifest.json`, formerManifestBytes);
-    for (const [path, bytes] of v1Files) {
-      if (!path.startsWith('kit/README.md') && !path.startsWith('kit/apply.sh') && !path.startsWith('kit/liquibase_libs/')) {
-        await s3.putObject(`models/${FORMER_MODEL}/versions/1/${path}`, bytes);
-      }
-    }
+    await s3.putObject(`models/${PROJECT}/${FORMER_MODEL}/model/1/manifest.json`, formerManifestBytes);
     await s3.putObject(
-      `models/${FORMER_MODEL}/latest.json`,
+      `models/${PROJECT}/${FORMER_MODEL}/model/latest.json`,
       encode(`${JSON.stringify({ version: 1, manifestSha256: sha256(formerManifestBytes) })}\n`),
     );
+    const formerBufKey = await s3.getObject(`${MODEL_ROOT}/model/buf.yaml`);
+    if (formerBufKey !== null) {
+      await s3.putObject(`models/${PROJECT}/${FORMER_MODEL}/model/1/buf.yaml`, formerBufKey);
+    }
 
     const formerOpened = await run(CLI, ['open', '--project', PROJECT, '--model', FORMER_MODEL]);
     if (formerOpened.code !== 0) {
       fail(`открытие модели с Версией прежней раскладки дало код ${formerOpened.code}: ${formerOpened.stderr}`);
     }
-    // Прежняя раскладка latest.json открытием не читается: модель без Версий
-    // раскладки 3 открывается как новое Изменение модели.
     const formerNew = JSON.parse(formerOpened.stdout) as OpenOutput;
     if (formerNew.kind !== 'new') {
-      fail(`открытие прочитало Версию модели прежней раскладки — чтение прежних раскладок снято: ${formerOpened.stdout}`);
+      fail(`открытие прочитало Версию модели прежней раскладки: ${formerOpened.stdout}`);
+    }
+    const formerBytesAfter = await s3.getObject(`models/${PROJECT}/${FORMER_MODEL}/model/1/manifest.json`);
+    if (formerBytesAfter === null || !Buffer.from(formerBytesAfter).equals(Buffer.from(formerManifestBytes))) {
+      fail('открытие тронуло объекты прежней раскладки');
     }
     await versioning(['clean', '--work', formerNew.workDir]);
 
-    // 10. Уборка S3: учебная модель удаляется целиком по известным ключам —
-    //     файлы по ключам манифестов, включая историю наката apply-data/;
-    //     упаковка и правило lifecycle остаются — их ставит подготовка.
-    createdObjects.push(`${MODEL_ROOT}/model/latest.json`, `${MODEL_ROOT}/model/1/manifest.json`, `${MODEL_ROOT}/model/2/manifest.json`);
-    // Записи упаковки kit/<сумма>/ не удаляются: их ставит подготовка
-    // бакета, манифесты версий только ссылаются на них.
+    // 11. Уборка S3: учебная модель удаляется целиком по известным ключам —
+    //     файлы по путям манифестов, включая дерево Liquibase; упаковка
+    //     и правило lifecycle остаются — их ставит подготовка.
+    createdObjects.push(`${MODEL_ROOT}/manifest.json`);
     for (const entry of [...manifest.files, ...manifest2.files]) {
-      if ((entry.key as string).startsWith('kit/')) continue;
-      createdObjects.push(entry.key as string);
+      if (entry.path.startsWith('kit/')) continue;
+      createdObjects.push(entry.path);
     }
-    createdObjects.push(`models/${FORMER_MODEL}/latest.json`, `models/${FORMER_MODEL}/versions/1/manifest.json`);
-    for (const [path] of v1Files) {
-      if (!path.startsWith('kit/README.md') && !path.startsWith('kit/apply.sh') && !path.startsWith('kit/liquibase_libs/')) {
-        createdObjects.push(`models/${FORMER_MODEL}/versions/1/${path}`);
-      }
-    }
+    createdObjects.push(
+      `models/${PROJECT}/${FORMER_MODEL}/model/1/manifest.json`,
+      `models/${PROJECT}/${FORMER_MODEL}/model/latest.json`,
+      `models/${PROJECT}/${FORMER_MODEL}/model/1/buf.yaml`,
+    );
     for (const changeId of [openOutput.changeId, reopenOutput.changeId, thirdOutput.changeId]) {
       createdObjects.push(`${MODEL_ROOT}/changes/${changeId}/files.json`);
       const draftRecord = await s3.getObject(`${MODEL_ROOT}/changes/${changeId}/files.json`);
@@ -516,6 +558,7 @@ async function main(): Promise<void> {
       await s3.deleteObject(key);
     }
     await rm(join(forgeRoot, '.tmp/model-work'), { recursive: true, force: true });
+    await rm(join(forgeRoot, TREE_DIR), { recursive: true, force: true });
     const workParent = join(forgeRoot, '.tmp/model-work');
     const left = await readdir(workParent).catch((): string[] => []);
     if (left.length > 0) {
@@ -529,7 +572,7 @@ async function main(): Promise<void> {
   }
 
   console.log(
-    'Проверка «рабочая» Версионирования пройдена: подготовка поставила правило lifecycle черновиков и упаковку под суммой описания kit.json; учебная модель сформирована командами — пространство имён из записи рабочего каталога; черновик записан в S3 с тегом forge-kind=draft; Версии модели 1 и 2 опубликованы раскладкой трёх областей — ключи манифеста от корня бакета, changeset в истории наката по одному экземпляру, состояние каждой Версии своё, упаковка ключами kit/<сумма>/; комплекты по манифесту равны экспорту; публикация против устаревшей базовой версии отказала; модель прежней раскладки открытием не читается; созданное удалено.',
+    'Проверка «рабочая» Версионирования пройдена: подготовка поставила правило lifecycle черновиков и упаковку под суммой описания kit.json; учебная модель сформирована командами — пространство имён из записи рабочего каталога; черновик записан в S3 с тегом forge-kind=draft; Версии модели опубликованы раскладкой 4 — манифест в корне адреса, дерево Liquibase одним деревом и накатывается на пустую базу, индексы в opensearch/v1/, модуль в model/ без папки версии, model/latest.json нет; вторая публикация перезаписала корневой changelog и Index JSON, changeset в одном экземпляре, комплект по манифесту равен экспорту, прежняя ссылка разошлась суммой манифеста; публикация против устаревшей базовой суммы отказала; модель прежней раскладки открытием не читается; созданное удалено.',
   );
 }
 

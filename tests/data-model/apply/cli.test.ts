@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -79,6 +79,39 @@ test('случай ошибки: код 1, нарушение с файлом и
   const result = await runCli(join(import.meta.dirname, 'cases/unknown-reference'));
   assert.equal(result.code, 1);
   assert.match(result.stderr, /case\/model\.proto:\d+: .+неизвестную Сущность/);
+});
+
+test('Настроена одна цель: оставшийся forge.yaml не читается, записаны обе цели', async () => {
+  const project = await mkdtemp(join(tmpdir(), 'forge-one-target-'));
+  await cp(join(import.meta.dirname, '../../support/project'), project, {
+    recursive: true,
+    filter: (source) => !source.endsWith(join('support/project', 'apply-data')),
+  });
+  await writeFile(
+    join(project, 'forge.yaml'),
+    'targets:\n  postgresql:\n    schema: app\n',
+    'utf8',
+  );
+
+  const result = await runCli(project);
+  assert.equal(result.code, 0, result.stderr);
+  const files = await readApplyData(project);
+  assert.equal(files.has('changelogs/root-changelog.xml'), true, 'записан Liquibase changelog');
+  assert.equal(
+    [...files.keys()].some((path) => path.startsWith('changelogs/objects/tables/')),
+    true,
+    'записаны файлы changeset',
+  );
+  assert.equal(
+    [...files.keys()].some((path) => path.startsWith('opensearch/')),
+    true,
+    'записаны файлы Index JSON',
+  );
+  for (const content of files.values()) {
+    assert.doesNotMatch(content, /"app"\./, 'схема app из forge.yaml не применена');
+  }
+
+  await rm(project, { recursive: true, force: true });
 });
 
 test('каталог без доступного buf: код 2', async () => {

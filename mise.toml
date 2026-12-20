@@ -100,7 +100,7 @@ description = "Подготовить бакет S3 для Модели данн
 run = "FORGE_S3_ACCESS_KEY=\"${FORGE_S3_ACCESS_KEY:-$MINIO_ROOT_USER}\" FORGE_S3_SECRET_KEY=\"${FORGE_S3_SECRET_KEY:-$MINIO_ROOT_PASSWORD}\" node src/data-model/versioning/cli.ts setup"
 
 [tasks.model-versioning-import]
-description = "Импортировать модель рабочего дерева в S3 как Версию модели 1: mise run model-versioning-import -- --model <имя> --from <каталог>, например --model kwork --from models/kwork"
+description = "Импортировать модель рабочего дерева в S3 как первую Версию модели: mise run model-versioning-import -- --project <имя> --model <имя> --from <каталог>"
 run = "FORGE_S3_ACCESS_KEY=\"${FORGE_S3_ACCESS_KEY:-$MINIO_ROOT_USER}\" FORGE_S3_SECRET_KEY=\"${FORGE_S3_SECRET_KEY:-$MINIO_ROOT_PASSWORD}\" node src/data-model/versioning/cli.ts import"
 
 [tasks.model-versioning-check]

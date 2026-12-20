@@ -1,7 +1,9 @@
 // Сценарий использования «Вывод данных наката» — одно действие execute [CLAR-008]:
-// прочитать модель и конфигурацию, применить правила, для каждой цели получить
-// файлы у адаптера и записать их через порт записи [CLAR-012..013]. Базовая
-// отметка имён файлов changeset строится из часов и передаётся адаптеру
+// прочитать модель, применить правила, для каждой цели получить файлы у адаптера
+// и записать их через порт записи [CLAR-012..013]. Обе цели выводятся всегда —
+// настройка целей константна: схема реляционной цели public, префикс имён
+// индексов пуст; конфигурации целей нет, найденный forge.yaml не читается.
+// Базовая отметка имён файлов changeset строится из часов и передаётся адаптеру
 // реляционной цели; напрямую к Домену обработчик не обращается [CLAR-016].
 // С базовым комплектом черновик сравнивается с уже сгенерированным:
 // выводятся только дополнения — их отметки позже позднейшей отметки базового
@@ -9,7 +11,7 @@
 
 import { buildModel } from '../../index.ts';
 import type { Violation } from '../../index.ts';
-import type { ConfigReader, ModelReader } from '../../index.ts';
+import type { ModelReader } from '../../index.ts';
 import { VersionTimestamp } from '../domain/version-timestamp.ts';
 import { readGeneratedChangesets } from '../domain/generated-changesets.ts';
 import { compareDraftWithGenerated } from '../domain/model-additions.ts';
@@ -31,13 +33,17 @@ export type ApplyDataOutputOutput =
 
 export interface ApplyDataOutputDeps {
   readonly modelReader: ModelReader;
-  readonly configReader: ConfigReader;
   readonly resultWriter: ResultWriter;
   readonly clock: Clock;
   readonly baseKitSource?: BaseKitSource;
   readonly postgresqlAdapter?: PostgresqlTargetAdapter;
   readonly opensearchAdapter?: OpensearchTargetAdapter;
 }
+
+/** Константы целей вывода: обе цели выводятся всегда — схема реляционной
+ *  цели public, префикс имён индексов пуст. */
+const POSTGRESQL_TARGET = { schema: 'public' } as const;
+const OPENSEARCH_TARGET = { indexPrefix: '' } as const;
 
 export class ApplyDataOutputUseCase {
   private readonly deps: ApplyDataOutputDeps;
@@ -58,12 +64,6 @@ export class ApplyDataOutputUseCase {
     }
     if (model.entities.length === 0) {
       return { status: 'empty' };
-    }
-
-    const { config, violations: configViolations } =
-      await this.deps.configReader.read();
-    if (configViolations.length > 0) {
-      return { status: 'violations', violations: configViolations };
     }
 
     let additions = undefined;
@@ -91,12 +91,12 @@ export class ApplyDataOutputUseCase {
     }
 
     const files: ResultFile[] = [];
-    if (config?.postgresql !== undefined && this.deps.postgresqlAdapter !== undefined) {
+    if (this.deps.postgresqlAdapter !== undefined) {
       const baseTimestamp = this.baseTimestamp(latestBaseStamp);
-      files.push(...this.deps.postgresqlAdapter.render(model, config.postgresql, baseTimestamp, additions));
+      files.push(...this.deps.postgresqlAdapter.render(model, POSTGRESQL_TARGET, baseTimestamp, additions));
     }
-    if (config?.opensearch !== undefined && this.deps.opensearchAdapter !== undefined) {
-      files.push(...this.deps.opensearchAdapter.render(model, config.opensearch, additions));
+    if (this.deps.opensearchAdapter !== undefined) {
+      files.push(...this.deps.opensearchAdapter.render(model, OPENSEARCH_TARGET, additions));
     }
 
     await this.deps.resultWriter.write(files);

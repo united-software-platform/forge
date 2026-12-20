@@ -1,6 +1,7 @@
-// Задача 3.4: каталог результата — запись и перезапись changelogs/, удаление
+// Задача 1.1: каталог результата — запись и перезапись changelogs/, удаление
 // устаревших файлов прежней раскладки и опустевших каталогов; при нарушениях
-// каталог не меняется. Код result-writer.ts не меняется.
+// каталог не меняется. Код result-writer.ts не меняется. Конфигурации целей
+// нет: обе цели выводятся всегда, «Файл на каждую Сущность» — без префикса.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -84,21 +85,33 @@ test('файл прежней раскладки postgresql удаляется �
   assert.deepEqual(objects, ['example.sql']);
 });
 
+test('Файл на каждую Сущность: три Сущности — три файла Index JSON без префикса', async () => {
+  const project = await tempProject();
+  const reader = (names: string[]): ModelReader => ({
+    read: async (): Promise<ModelReadResult> => ({ kind: 'module', source: sourceWithEntities(names) }),
+  });
+
+  const withBoth = new ApplyDataOutputUseCase({
+    modelReader: reader(['Doc', 'Note', 'Card']),
+    resultWriter: new DirectoryResultWriter(project),
+    clock: fixedClock,
+    opensearchAdapter: new OpensearchIndexAdapter(),
+  });
+  assert.equal((await withBoth.execute()).status, 'written');
+  assert.deepEqual(
+    (await readdir(join(project, 'apply-data/opensearch'))).sort(),
+    ['card.json', 'doc.json', 'note.json'],
+  );
+});
+
 test('после удаления Сущности файл её индекса исчезает', async () => {
   const project = await tempProject();
   const reader = (names: string[]): ModelReader => ({
     read: async (): Promise<ModelReadResult> => ({ kind: 'module', source: sourceWithEntities(names) }),
   });
-  const configReader = {
-    read: async () => ({
-      config: { opensearch: { indexPrefix: '' } },
-      violations: [],
-    }),
-  };
 
   const withBoth = new ApplyDataOutputUseCase({
     modelReader: reader(['Doc', 'Note']),
-    configReader,
     resultWriter: new DirectoryResultWriter(project),
     clock: fixedClock,
     opensearchAdapter: new OpensearchIndexAdapter(),
@@ -108,7 +121,6 @@ test('после удаления Сущности файл её индекса 
 
   const withoutNote = new ApplyDataOutputUseCase({
     modelReader: reader(['Doc']),
-    configReader,
     resultWriter: new DirectoryResultWriter(project),
     clock: fixedClock,
     opensearchAdapter: new OpensearchIndexAdapter(),
@@ -147,12 +159,6 @@ test('при нарушениях каталог не меняется', async (
 
   const useCase = new ApplyDataOutputUseCase({
     modelReader: { read: async () => ({ kind: 'module', source: violating }) },
-    configReader: {
-      read: async () => ({
-        config: { postgresql: { schema: 'public' } },
-        violations: [],
-      }),
-    },
     resultWriter: new DirectoryResultWriter(project),
     clock: fixedClock,
     postgresqlAdapter: new LiquibaseChangelogAdapter(),

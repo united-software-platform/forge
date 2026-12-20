@@ -1,6 +1,9 @@
-// Задача 1.2: сценарий на фейковых портах — с фиксированными часами сценарий
+// Задача 1.1: сценарий на фейковых портах — с фиксированными часами сценарий
 // передаёт адаптеру реляционной цели базовую отметку; при нарушениях порт
 // записи не вызывается; при чистой модели результат создан для каждой цели.
+// Конфигурации целей нет: обе цели выводятся всегда, схема public и пустой
+// префикс — константы (сценарии «Обе цели настроены», «Схема public»,
+// «Имя индекса без префикса»).
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,8 +18,6 @@ import type {
   ResultWriter,
 } from '../../../src/data-model/apply/application/contracts.ts';
 import type {
-  ConfigReadResult,
-  ConfigReader,
   DomainModel,
   ModelReadResult,
   ModelReader,
@@ -71,15 +72,6 @@ function fakeModelReader(result: ModelReadResult): ModelReader {
   return { read: async () => result };
 }
 
-function bothTargetsConfig(): ConfigReader {
-  return {
-    read: async (): Promise<ConfigReadResult> => ({
-      config: { postgresql: { schema: 'public' }, opensearch: { indexPrefix: '' } },
-      violations: [],
-    }),
-  };
-}
-
 /** Часы, стоящие на 2026-12-09 00:15:47 UTC. */
 function fixedClock(): Clock {
   return { now: () => new Date('2026-12-09T00:15:47Z') };
@@ -121,7 +113,6 @@ test('при нарушениях порт записи не вызываетс�
   const writer = recordingWriter();
   const useCase = new ApplyDataOutputUseCase({
     modelReader: fakeModelReader({ kind: 'module', source: violatingSource() }),
-    configReader: bothTargetsConfig(),
     resultWriter: writer,
     clock: fixedClock(),
     postgresqlAdapter: recordingPgAdapter(),
@@ -137,7 +128,6 @@ test('фиксированные часы: адаптеру передана б�
   const pgAdapter = recordingPgAdapter();
   const useCase = new ApplyDataOutputUseCase({
     modelReader: fakeModelReader({ kind: 'module', source: cleanSource() }),
-    configReader: bothTargetsConfig(),
     resultWriter: recordingWriter(),
     clock: fixedClock(),
     postgresqlAdapter: pgAdapter,
@@ -149,11 +139,10 @@ test('фиксированные часы: адаптеру передана б�
   assert.deepEqual(pgAdapter.timestamps, ['20261209001500']);
 });
 
-test('чистая модель: результат создан для каждой цели', async () => {
+test('Обе цели настроены: результат создан для каждой цели', async () => {
   const writer = recordingWriter();
   const useCase = new ApplyDataOutputUseCase({
     modelReader: fakeModelReader({ kind: 'module', source: cleanSource() }),
-    configReader: bothTargetsConfig(),
     resultWriter: writer,
     clock: fixedClock(),
     postgresqlAdapter: recordingPgAdapter(),
@@ -166,35 +155,63 @@ test('чистая модель: результат создан для кажд
   assert.equal(writer.written.length, 1);
 });
 
-test('одна цель в конфигурации — результат только для неё', async () => {
-  const pgAdapter = recordingPgAdapter();
+/** Модель с одной Сущностью Customer — для сценариев констант целей. */
+function customerSource(): ModelSource {
+  return {
+    files: [
+      {
+        name: 'case/model.proto',
+        package: 'case',
+        messages: [
+          { name: 'CustomerId', fullName: 'case.CustomerId', line: 1, fields: [{ name: 'value', number: 1, label: 'LABEL_OPTIONAL', type: 'TYPE_STRING', inOneof: false, line: 1 }] },
+          {
+            name: 'Customer', fullName: 'case.Customer', line: 3,
+            fields: [
+              { name: 'id', number: 1, label: 'LABEL_OPTIONAL', type: 'TYPE_MESSAGE', typeName: '.case.CustomerId', inOneof: false, line: 4 },
+              { name: 'title', number: 2, label: 'LABEL_OPTIONAL', type: 'TYPE_STRING', inOneof: false, line: 5 },
+            ],
+          },
+        ],
+        enums: [],
+      },
+    ],
+  };
+}
+
+test('Схема public: changeset создания таблицы строит таблицу в схеме public', async () => {
   const writer = recordingWriter();
   const useCase = new ApplyDataOutputUseCase({
-    modelReader: fakeModelReader({ kind: 'module', source: cleanSource() }),
-    configReader: {
-      read: async (): Promise<ConfigReadResult> => ({
-        config: { postgresql: { schema: 'app' } },
-        violations: [],
-      }),
-    },
+    modelReader: fakeModelReader({ kind: 'module', source: customerSource() }),
     resultWriter: writer,
     clock: fixedClock(),
-    postgresqlAdapter: pgAdapter,
-    opensearchAdapter: fakeOsAdapter,
+    postgresqlAdapter: new LiquibaseChangelogAdapter(),
   });
 
   const output = await useCase.execute();
   assert.equal(output.status, 'written');
-  assert.deepEqual(output.files, ['changelogs/objects/tables/example.sql']);
-  assert.deepEqual(pgAdapter.schemas, ['app']);
-  assert.equal(writer.written.length, 1);
+  const table = writer.written[0].find((file) => file.path.endsWith('_create_table_customer.sql'));
+  assert.ok(table !== undefined, 'changeset создания таблицы записан');
+  assert.match(table.content, /CREATE TABLE "public"\."customer"/);
+});
+
+test('Имя индекса без префикса: файл Index JSON назван именем Сущности', async () => {
+  const writer = recordingWriter();
+  const useCase = new ApplyDataOutputUseCase({
+    modelReader: fakeModelReader({ kind: 'module', source: customerSource() }),
+    resultWriter: writer,
+    clock: fixedClock(),
+    opensearchAdapter: new OpensearchIndexAdapter(),
+  });
+
+  const output = await useCase.execute();
+  assert.equal(output.status, 'written');
+  assert.deepEqual(output.files, ['opensearch/customer.json']);
 });
 
 test('пустой модуль: статус empty, записи нет', async () => {
   const writer = recordingWriter();
   const useCase = new ApplyDataOutputUseCase({
     modelReader: fakeModelReader({ kind: 'empty' }),
-    configReader: bothTargetsConfig(),
     resultWriter: writer,
     clock: fixedClock(),
   });
@@ -287,7 +304,6 @@ test('задан базовый комплект: записаны только 
   const writer = recordingWriter();
   const useCase = new ApplyDataOutputUseCase({
     modelReader: fakeModelReader({ kind: 'module', source: changedSource() }),
-    configReader: bothTargetsConfig(),
     resultWriter: writer,
     clock: fixedClock(),
     baseKitSource: fakeBaseKitSource(),
@@ -321,7 +337,6 @@ test('обязательный Атрибут существующей Сущн�
   const source = changedSource(true);
   const useCase = new ApplyDataOutputUseCase({
     modelReader: fakeModelReader({ kind: 'module', source }),
-    configReader: bothTargetsConfig(),
     resultWriter: writer,
     clock: fixedClock(),
     baseKitSource: fakeBaseKitSource(),
@@ -370,7 +385,6 @@ test('черновик не отличается от базового комп�
   };
   const useCase = new ApplyDataOutputUseCase({
     modelReader: fakeModelReader({ kind: 'module', source }),
-    configReader: bothTargetsConfig(),
     resultWriter: writer,
     clock: fixedClock(),
     baseKitSource: fakeBaseKitSource(),

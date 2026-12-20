@@ -1,7 +1,8 @@
 // Задача 2.2: исполнитель команды на node -e без служб — аргумент
-// со спецсимволами приходит дословально, код команды возвращается,
+// со спецсимволами приходит дословно, код команды возвращается,
 // добавленная переменная окружения видна процессу, превышение предела
-// останавливает процесс и даёт отказ.
+// останавливает процесс и даёт отказ. Регрессия: многобайтный символ
+// UTF-8, разрезанный границей куска, приходит целым.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -53,6 +54,21 @@ test('добавленная переменная окружения видна 
   assert.equal(outcome.kind, 'completed');
   if (outcome.kind === 'completed') {
     assert.equal(outcome.result.stdout, 'видна\n');
+  }
+});
+
+test('многобайтный символ UTF-8, разрезанный границей куска, приходит целым', async () => {
+  // Команда пишет байты символа «Р» двумя записями с паузой: на канале это
+  // два куска, декодирование каждого отдельно дало бы знаки замены.
+  const outcome = await runner.run(
+    command([
+      'process.stdout.write(Buffer.from([0xd0])); setTimeout(() => process.stdout.write(Buffer.from([0xa0, 0x0a])), 50)',
+    ]),
+    {},
+  );
+  assert.equal(outcome.kind, 'completed');
+  if (outcome.kind === 'completed') {
+    assert.equal(outcome.result.stdout, 'Р\n');
   }
 });
 

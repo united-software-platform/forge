@@ -1,8 +1,8 @@
-// Чтение состояния проекта для init: есть ли buf.yaml, каталог proto/
-// и forge.yaml в корне моделируемого проекта (D9) — и идентичность модуля
-// из записи рабочего каталога .forge-work.json, которую пишет открытие
-// Изменения модели операции «Версионирование». Записи нет или она не
-// читается — идентичности нет; formation откажет с подсказкой об open.
+// Чтение состояния проекта для init: есть ли buf.yaml и каталог proto/
+// в корне моделируемого проекта (D9) — и идентичность модуля из записи
+// рабочего каталога .forge-work.json, которую пишет открытие Изменения
+// модели операции «Версионирование». Записи нет или она не читается —
+// идентичности нет; formation откажет с подсказкой об open.
 
 import { existsSync, statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -25,7 +25,6 @@ export class FsProjectStateReader implements ProjectStateReader {
     return {
       hasBufYaml: existsSync(join(this.projectDir, 'buf.yaml')),
       hasProtoDir: existsSync(protoDir) && statSync(protoDir).isDirectory(),
-      hasForgeYaml: existsSync(join(this.projectDir, 'forge.yaml')),
       ...(identity === undefined ? {} : { identity }),
     };
   }

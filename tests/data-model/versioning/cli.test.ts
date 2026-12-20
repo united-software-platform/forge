@@ -2,13 +2,11 @@
 // и коды возврата. Команда запускается процессом: неизвестная подкоманда
 // и аргумент, имя модели вне правила, секрет не задан, путь вне корня,
 // отказ по состоянию и удачный setup на макете S3.
-// Задача 3.3 изменения apply-data-history: маршруты макета S3 отвечают
-// по ключам истории и области версии; import публикует Версию модели 1
-// с changeset в истории, open читает её по ключам манифеста.
-// Задача 5.2/5.3 изменения s3-layout-3: раскладка трёх областей — история
-// в apply-data/changelogs/, состояние в apply-data/<номер>/, модуль
-// в model/<номер>/; упаковка — засеянный каталог kit/<сумма>/, публикация
-// её не пишет, манифест перечисляет ключом.
+// Задача 4.4 изменения s3-layout-4: раскладка 4 — дерево Liquibase
+// в apply-data/liquibase/changelogs/, индексы в apply-data/opensearch/v1/,
+// модуль в model/ без папки версии, манифест в корне адреса;
+// import публикует первую Версию модели, open читает её по путям манифеста
+// и называет baseManifestSha256.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -186,7 +184,7 @@ test('open новой модели на макете S3 — код 0, workDir и
       response.writeHead(200).end();
       return;
     }
-    if (request.method === 'GET' && path.endsWith('/latest.json')) {
+    if (request.method === 'GET' && path.endsWith('/manifest.json')) {
       response.writeHead(404).end();
       return;
     }
@@ -227,11 +225,12 @@ test('open новой модели на макете S3 — код 0, workDir и
   }
 });
 
-test('import публикует Версию модели 1 с changeset в истории; open читает по ключам', async () => {
+test('import публикует первую Версию модели с changeset в дереве Liquibase; open читает по путям манифеста', async () => {
   // Макет S3 с памятью: PUT складывает объекты и журнал ключей, GET отдаёт —
-  // маршруты отвечают и по ключам истории, и по ключам областей модели.
-  // Действующая упаковка засеяна заранее — как её записывает подготовка
-  // бакета: current.json, kit.json и файлы упаковки под суммой описания.
+  // маршруты отвечают и по ключам дерева Liquibase, и по ключам областей
+  // модели. Действующая упаковка засеяна заранее — как её записывает
+  // подготовка бакета: current.json, kit.json и файлы упаковки под суммой
+  // описания.
   const readmeBytes = Buffer.from('readme упаковки', 'utf8');
   const packagingSha = createHash('sha256').update(Buffer.from(JSON.stringify({
     files: [{ path: 'README.md', sha256: createHash('sha256').update(readmeBytes).digest('hex'), size: readmeBytes.length }],
@@ -301,54 +300,59 @@ test('import публикует Версию модели 1 с changeset в ис
 
     const imported = await run(['import', '--project', PROJECT, '--model', 'example', '--from', 'tests/support/project'], env);
     assert.equal(imported.code, 0, imported.stderr);
-    const importLine = JSON.parse(imported.stdout) as { readonly status: string; readonly version: number };
+    const importLine = JSON.parse(imported.stdout) as { readonly status: string; readonly version: string };
     assert.equal(importLine.status, 'published');
-    assert.equal(importLine.version, 1, 'импорт публикует первую Версию модели');
+    assert.equal(importLine.version, 'v1', 'импорт публикует первую Версию модели');
 
-    // Changeset — в истории наката модели; в состоянии Версии модели их нет.
-    const historyPuts = puts.filter((key) => key.startsWith(`${root}/apply-data/changelogs/objects/`));
-    assert.ok(historyPuts.length > 0, 'changeset записаны в историю');
-    assert.equal(puts.some((key) => key.startsWith(`${root}/apply-data/1/changelogs/objects/`)), false, 'в состоянии Версии модели changeset нет');
-    assert.ok(puts.includes(`${root}/model/1/buf.yaml`), 'модуль модели — в model/<номер>/');
-    assert.ok(puts.includes(`${root}/model/1/proto/experience/example/v1/example.proto`), 'файл модели — по адресу пространства имён');
-    assert.ok(puts.includes(`${root}/apply-data/1/changelogs/root-changelog.xml`), 'корневой changelog — состояние Версии модели');
-    assert.ok(puts.includes(`${root}/apply-data/1/kit-manifest.json`), 'манифест комплекта — состояние Версии модели');
+    // Changeset — в дереве Liquibase модели; папок версии нет.
+    const historyPuts = puts.filter((key) => key.startsWith(`${root}/apply-data/liquibase/changelogs/objects/`));
+    assert.ok(historyPuts.length > 0, 'changeset записаны в дерево Liquibase');
+    assert.ok(puts.includes(`${root}/apply-data/liquibase/changelogs/root-changelog.xml`), 'корневой changelog — рядом с objects/');
+    assert.ok(puts.includes(`${root}/model/buf.yaml`), 'модуль модели — в model/ без папки версии');
+    assert.ok(puts.includes(`${root}/model/proto/experience/example/v1/example.proto`), 'файл модели — по адресу пространства имён');
+    assert.ok(puts.includes(`${root}/apply-data/opensearch/v1/order.json`), 'Index JSON — в opensearch/v1/');
+    assert.equal(puts.some((key) => key.includes('kit-manifest.json')), false, 'манифест комплекта в S3 не хранится');
     assert.equal(puts.some((key) => key.startsWith(`/forge/kit/${packagingSha}/`)), false, 'упаковку публикация не пишет');
-    assert.equal(puts[puts.length - 2], `${root}/model/1/manifest.json`, 'манифест версии — предпоследний');
-    assert.equal(puts[puts.length - 1], `${root}/model/latest.json`, 'model/latest.json замыкает публикацию');
+    assert.equal(puts[puts.length - 1], `${root}/manifest.json`, 'манифест замыкает публикацию');
 
-    const manifest = JSON.parse((objects.get(`${root}/model/1/manifest.json`) ?? Buffer.alloc(0)).toString('utf8')) as {
+    const manifest = JSON.parse((objects.get(`${root}/manifest.json`) ?? Buffer.alloc(0)).toString('utf8')) as {
       readonly layout?: number;
-      readonly files: readonly { readonly path: string; readonly key?: string }[];
+      readonly version?: string;
+      readonly files: readonly { readonly path: string }[];
     };
-    assert.equal(manifest.layout, 3);
-    const changeset = manifest.files.find((entry) => entry.path === `kit/changelogs/objects/types/${typesSql[0]}`);
-    assert.notEqual(changeset, undefined, 'манифест перечисляет changeset');
-    assert.equal(changeset?.key, `models/${PROJECT}/example/apply-data/changelogs/objects/types/${typesSql[0]}`, 'с ключом истории от корня бакета');
-    const index = manifest.files.find((entry) => entry.path === 'kit/opensearch/order.json');
-    assert.equal(index?.key, `models/${PROJECT}/example/apply-data/1/opensearch/order.json`, 'Index JSON — с ключом состояния Версии модели');
-    const readme = manifest.files.find((entry) => entry.path === 'kit/README.md');
-    assert.equal(readme?.key, `kit/${packagingSha}/README.md`, 'упаковка — ключом каталога под суммой описания');
+    assert.equal(manifest.layout, 4);
+    assert.equal(manifest.version, 'v1');
+    const changesetPath = `models/${PROJECT}/example/apply-data/liquibase/changelogs/objects/types/${typesSql[0]}`;
+    assert.notEqual(manifest.files.find((entry) => entry.path === changesetPath), undefined, 'манифест перечисляет changeset путём от корня бакета');
+    assert.notEqual(
+      manifest.files.find((entry) => entry.path === `models/${PROJECT}/example/apply-data/opensearch/v1/order.json`),
+      undefined,
+      'Index JSON — путём opensearch/v1/',
+    );
+    assert.notEqual(
+      manifest.files.find((entry) => entry.path === `kit/${packagingSha}/README.md`),
+      undefined,
+      'упаковка — путём каталога под суммой описания',
+    );
 
-    // Открытие поверх Версии модели: маршруты отдают changeset по ключам
-    // истории, состояние — по ключам apply-data/<номер>/; base/kit/ собран
-    // без упаковки.
+    // Открытие поверх Версии модели: маршруты отдают файлы по путям
+    // манифеста; base/kit/ собран без упаковки.
     const opened = await run(['open', '--project', PROJECT, '--model', 'example'], env);
     assert.equal(opened.code, 0, opened.stderr);
     const openLine = JSON.parse(opened.stdout) as {
       readonly status: string;
       readonly kind: string;
-      readonly baseVersion: number;
+      readonly baseManifestSha256?: string;
       readonly workDir: string;
       readonly baseKitDir: string;
     };
     assert.equal(openLine.kind, 'changed');
-    assert.equal(openLine.baseVersion, 1);
+    assert.match(openLine.baseManifestSha256 ?? '', /^[0-9a-f]{64}$/, 'открытие называет сумму манифеста базовой Версии модели');
     const baseChangeset = await readFile(
       join(FORGE_ROOT, openLine.baseKitDir, 'changelogs', 'objects', 'types', typesSql[0]),
     );
-    const historyBytes = objects.get(`${root}/apply-data/changelogs/objects/types/${typesSql[0]}`) ?? Buffer.alloc(0);
-    assert.ok(baseChangeset.equals(historyBytes), 'changeset в base/kit/ равен файлу истории');
+    const historyBytes = objects.get(`${root}/apply-data/liquibase/changelogs/objects/types/${typesSql[0]}`) ?? Buffer.alloc(0);
+    assert.ok(baseChangeset.equals(historyBytes), 'changeset в base/kit/ равен файлу дерева Liquibase');
 
     const cleaned = await run(['clean', '--work', openLine.workDir], env);
     assert.equal(cleaned.code, 0, cleaned.stderr);

@@ -80,13 +80,14 @@ args:
 //   равный записанному;
 // - стоп-знаки — субагенты-посредники: решение процесс получает от вызвавшего
 //   через эскалацию (инструмент субагента `escalate`), на третьем — от людей;
-// - публикация принятого — инструмент model_versioning_publish: номер Версии модели
-//   и ссылка из ответа идут мосту и в отчёт;
+// - публикация принятого — инструмент model_versioning_publish: ссылка из
+//   ответа — проект, модель, версия прото и сумма манифеста — идёт мосту и
+//   в отчёт; Версия модели отождествляется суммой манифеста, номеров нет;
 // - доставка принятого — мост командой deliver, последний шаг запуска: читает
-//   Модель данных и комплект Данных наката из S3 по ссылке, сверяет суммы
-//   записанного с манифестом версии и оставляет их в каталоге назначения —
-//   model/ и kit/ — у потребителя; процесс сверх того сверяет суммы с материалом
-//   стоп-знаков.
+//   Модель данных и комплект Данных наката из S3 по манифесту модели в корне
+//   адреса, сверяет суммы записанного с манифестом и оставляет их в каталоге
+//   назначения — model/ и kit/ — у потребителя; процесс сверх того сверяет
+//   суммы с материалом стоп-знаков.
 //
 // Ограничения:
 // - веток Изменения модели нет: Модель данных и Данные наката живут в S3; коммит
@@ -306,8 +307,9 @@ interface OpenedChange {
   changeId: string;
   /** Вид Изменения модели: новое — принятых Версий модели нет, изменённое — дополняет базовую. */
   kind: "new" | "changed";
-  /** Номер базовой Версии модели; у нового Изменения модели её нет. */
-  baseVersion?: number;
+  /** Сумма манифеста базовой Версии модели — ею Версия модели отождествляется;
+   *  у нового Изменения модели её нет. */
+  baseManifestSha256?: string;
   /** Путь комплекта базовой Версии модели в рабочем каталоге — у изменённого
    *  Изменения модели: вывод, подготовка и Сверка 2 получают его аргументом base_kit. */
   baseKitDir?: string;
@@ -321,7 +323,7 @@ function parseOpened(stdout: string): OpenedChange | undefined {
       workDir?: unknown;
       changeId?: unknown;
       kind?: unknown;
-      baseVersion?: unknown;
+      baseManifestSha256?: unknown;
       baseKitDir?: unknown;
     };
     if (
@@ -337,7 +339,7 @@ function parseOpened(stdout: string): OpenedChange | undefined {
       workDir: payload.workDir,
       changeId: payload.changeId,
       kind: payload.kind,
-      ...(typeof payload.baseVersion === "number" ? { baseVersion: payload.baseVersion } : {}),
+      ...(typeof payload.baseManifestSha256 === "string" ? { baseManifestSha256: payload.baseManifestSha256 } : {}),
       ...(typeof payload.baseKitDir === "string" ? { baseKitDir: payload.baseKitDir } : {}),
     };
   } catch {
@@ -345,18 +347,19 @@ function parseOpened(stdout: string): OpenedChange | undefined {
   }
 }
 
-/** Ссылка на Версию модели — из ответа публикации: модель, номер и сумма манифеста. */
+/** Ссылка на Версию модели — из ответа публикации: проект, модель, версия
+ *  прото строкой и сумма манифеста модели; её получает мост доставки. */
 interface VersionReference {
   project: string;
   model: string;
-  version: number;
+  version: string;
   sha256: string;
 }
 
 /** Ответ публикации — строка JSON из stdout Инструмента. */
 interface PublishedVersion {
-  /** Номер опубликованной Версии модели. */
-  version: number;
+  /** Версия прото и индексов — та же, что в ссылке. */
+  version: string;
   /** Ссылка на Версию модели — её получает мост доставки и отчёт. */
   reference: VersionReference;
 }
@@ -373,11 +376,12 @@ function parsePublished(stdout: string): PublishedVersion | undefined {
     if (
       reference?.project !== consumerProject ||
       payload.status !== "published" ||
-      typeof payload.version !== "number" ||
-      payload.version < 1 ||
+      typeof payload.version !== "string" ||
+      payload.version === "" ||
       typeof reference?.model !== "string" ||
       reference.version !== payload.version ||
-      typeof reference.sha256 !== "string"
+      typeof reference.sha256 !== "string" ||
+      !/^[0-9a-f]{64}$/.test(reference.sha256)
     ) {
       return undefined;
     }
@@ -413,7 +417,7 @@ type DeliveryOutcome =
 
 /** Доставка Модели данных и комплекта Данных наката мостом — командой deliver
  *  по ссылке из ответа публикации. Код 0 — записано и сверено мостом с
- *  манифестом версии; любой другой код — не доставлено, причина — в выводе моста. */
+ *  манифестом модели; любой другой код — не доставлено, причина — в выводе моста. */
 async function deliver(reference: VersionReference): Promise<DeliveryOutcome> {
   const run = await runBridge(["deliver", JSON.stringify({ reference, destination })]);
   if (run.exitCode !== 0) {
@@ -457,6 +461,24 @@ function deliveryMismatches(
   check("model", draft, "");
   check("kit", applyData, "apply-data/");
   return problems;
+}
+
+/** Базовая Версия модели в пакетах стоп-знаков и отчёте — суммой манифеста из
+ *  ответа открытия: Версия модели отождествляется суммой, номеров нет. У нового
+ *  Изменения модели базовой Версии модели нет. */
+function baseVersionLine(): string {
+  if (changeKind !== "changed") {
+    return "у нового Изменения модели базовой Версии модели нет";
+  }
+  return baseManifestSha256 === undefined
+    ? "базовая Версия модели не названа открытием"
+    : `базовая Версия модели — сумма манифеста ${baseManifestSha256}`;
+}
+
+/** Опубликованная Версия модели в сообщениях — адрес модели и сумма манифеста
+ *  из ссылки; до публикации сумма не названа. */
+function publishedName(): string {
+  return `Версия модели ${consumerProject}/${model} (сумма манифеста ${publishedReference === undefined ? "не названа публикацией" : publishedReference.sha256})`;
 }
 
 // Потолок проходов: доработки по решению человека попытки не считают.
@@ -741,18 +763,18 @@ let verifyPgLine: string = "Сверка 3 по цели postgresql в этом 
 let verifyOsLine: string = "Сверка 3 по цели opensearch в этом запуске не выполнялась.";
 // Проверочную базу данных тронули в этом запуске — очистка в конце обязательна.
 let verificationTouched: boolean = false;
-// Открытие Изменения модели: вид, базовая Версия модели, идентификатор,
-// путь комплекта базовой Версии модели — у изменённого Изменения модели.
+// Открытие Изменения модели: вид, сумма манифеста базовой Версии модели,
+// идентификатор, путь комплекта базовой Версии модели — у изменённого Изменения модели.
 let changeId: string = "";
 let changeKind: "new" | "changed" = "new";
-let baseVersion: number | undefined = undefined;
+let baseManifestSha256: string | undefined = undefined;
 let baseKitDir: string | undefined = undefined;
 // Рабочий каталог запуска открыт — в конце запуска убирается.
 let workDirOpened: boolean = false;
 // Убран ли рабочий каталог запуска: true — убран, false — не убран, undefined — не открывался.
 let workDirCleaned: boolean | undefined = undefined;
-// Публикация: номер Версии модели и ссылка — мосту доставки и в отчёт.
-let publishedVersion: number | undefined = undefined;
+// Публикация: ссылка на Версию модели — мосту доставки и в отчёт; Версия
+// модели отождествляется суммой манифеста из ссылки.
 let publishedReference: VersionReference | undefined = undefined;
 // Что сказали согласующие — дословно, для принятого исхода.
 let acceptedStatement: string = "";
@@ -795,16 +817,14 @@ try {
   modelProject = opened.workDir;
   changeId = opened.changeId;
   changeKind = opened.kind;
-  baseVersion = opened.baseVersion;
+  baseManifestSha256 = opened.baseManifestSha256;
   baseKitDir = opened.baseKitDir;
   workDirOpened = true;
   verifiedLatest("Открытие Изменения модели", "инструмент model_versioning_open", openRun.exitCode);
   note(
     attempt,
     "Открытие Изменения модели",
-    changeKind === "changed"
-      ? `вид: изменённое, базовая Версия модели ${baseVersion}`
-      : "вид: новое",
+    changeKind === "changed" ? `вид: изменённое, ${baseVersionLine()}` : "вид: новое",
   );
 
   // Назначение не пересекается с рабочим каталогом: доставка внутрь рабочего
@@ -1057,7 +1077,7 @@ try {
     const deltaLine =
       baseKitDir === undefined
         ? ""
-        : `Изменённое Изменение модели: базовая Версия модели ${baseVersion}. Выведены только дополнения к уже сгенерированному; ` +
+        : `Изменённое Изменение модели: ${baseVersionLine()}. Выведены только дополнения к уже сгенерированному; ` +
           `подготовка привела Проверочную базу данных к базовой Версии модели — применимость проверена на её состоянии.\n`;
     const second = await stopTwo.ask<StopDecision>(
       `Стоп-знак 2 — попытка ${attempt}. Данные наката выведены; Сверка 2 ${check2Passed ? "пройдена" : "НЕ пройдена"}.\n` +
@@ -1177,10 +1197,7 @@ try {
 
     phase("Стоп-знак 3. Передать пакет на согласование");
     const kindLine = changeKind === "changed" ? "изменённое" : "новое";
-    const baseLine =
-      changeKind === "changed" && baseVersion !== undefined
-        ? `базовая Версия модели ${baseVersion}`
-        : "у нового Изменения модели базовой Версии модели нет";
+    const baseLine = baseVersionLine();
     const approval = await stopThree.ask<PartyVerdict>(
       `Стоп-знак 3 — согласование Изменения модели. Сверка 3 пройдена по обеим целям: в Проверочной базе данных получилось то, что описано в черновике.\n` +
         `Пакет для согласования:\n` +
@@ -1245,11 +1262,10 @@ try {
         reason = `Не доведено: публикация не назвала Версию модели и ссылку — ${tail(publishRun.stdout, 2000)}`;
         break;
       }
-      publishedVersion = published.version;
       publishedReference = published.reference;
       acceptedStatement = verbatim;
       outcome = "accepted";
-      reason = `${verbatim}Версия модели ${consumerProject}/${model}/${published.version} опубликована в S3.`;
+      reason = `${verbatim}${publishedName()} опубликована в S3.`;
     } else if (anyRejected) {
       outcome = "rejected";
       reason = `${verbatim}Черновик остаётся как есть.`;
@@ -1319,7 +1335,7 @@ if (outcome === "accepted" && publishedReference !== undefined) {
       verifiedLatest("Доставка в проект", `мост deliver в ${destination}`, delivery.exitCode);
       outcome = "not_completed";
       reason =
-        `Не доведено: Изменение модели принято и опубликовано — Версия модели ${publishedVersion}, — но комплект не доставлен в ${destination}: ${why}\n` +
+        `Не доведено: Изменение модели принято и опубликовано — ${publishedName()}, — но комплект не доставлен в ${destination}: ${why}\n` +
         `Комплект скачивается из S3 по ссылке позже, без нового запуска: ${JSON.stringify(publishedReference)}`;
     } else {
       // Доставленное равно показанному: суммы сверяются с ответами инструментов
@@ -1349,7 +1365,7 @@ if (outcome === "accepted" && publishedReference !== undefined) {
         }
         outcome = "not_completed";
         reason =
-          `Не доведено: Изменение модели принято и опубликовано — Версия модели ${publishedVersion}, — но доставленное в ${destination} разошлось с материалом стоп-знаков: люди приняли изменение по другому материалу.\n` +
+          `Не доведено: Изменение модели принято и опубликовано — ${publishedName()}, — но доставленное в ${destination} разошлось с материалом стоп-знаков: люди приняли изменение по другому материалу.\n` +
           `${mismatches.slice(0, FINDING_CAP).join("\n")}\nКомплект скачивается из S3 по ссылке позже, без нового запуска: ${JSON.stringify(publishedReference)}`;
       } else {
         // Карточка инструкции комплекта — независимая от моста проверка, что файл
@@ -1368,7 +1384,7 @@ if (outcome === "accepted" && publishedReference !== undefined) {
           notCovered.push("накат комплекта в настоящую базу данных — вне процесса: комплект проверен Накатом только в Проверочной базе данных");
           outcome = "accepted";
           reason =
-            `${acceptedStatement}Версия модели ${consumerProject}/${model}/${publishedVersion} опубликована в S3; Модель данных и комплект Данных наката доставлены в ${destination}. ` +
+            `${acceptedStatement}${publishedName()} опубликована в S3; Модель данных и комплект Данных наката доставлены в ${destination}. ` +
             "Коммит и слияние у проекта-потребителя — вне процесса: решает сам проект.";
         }
       }
@@ -1395,18 +1411,20 @@ const kindWord = changeKind === "changed" ? "изменённое" : "новое
 const changeLine =
   changeId === ""
     ? "не открыто"
-    : `${changeId} — вид ${kindWord}, базовая Версия модели ${baseVersion === undefined ? "не задана" : String(baseVersion)}`;
+    : changeKind === "changed"
+      ? `${changeId} — вид ${kindWord}, ${baseVersionLine()}`
+      : `${changeId} — вид ${kindWord}`;
 const publicationLine =
-  publishedVersion === undefined
+  publishedReference === undefined
     ? "Версия модели не опубликована — до публикации запуск не дошёл"
-    : `Версия модели ${publishedVersion} в S3; ссылка: ${JSON.stringify(publishedReference)}`;
+    : `${publishedName()} в S3; ссылка: ${JSON.stringify(publishedReference)}`;
 const workDirLine =
   workDirCleaned === undefined
     ? "не открывался"
     : `${modelProject} — ${workDirCleaned ? "убран" : "не убран: причина — в разделе «Что не проверено»"}`;
 // Доставка в отчёте — по её состоянию: доставлено и сверено, не дошло или не доставлено.
 const deliveryLine = deliveryState.delivered
-  ? `Модель данных и комплект Данных наката доставлены в ${destination} и сверены мостом с манифестом версии, процессом — с материалом стоп-знаков: ` +
+  ? `Модель данных и комплект Данных наката доставлены в ${destination} и сверены мостом с манифестом модели, процессом — с материалом стоп-знаков: ` +
     `model/ — ${count(["файл", "файла", "файлов"], deliveryState.model)}, kit/ — ${count(["файл", "файла", "файлов"], deliveryState.kit)}. ` +
     "Карточка инструкции комплекта опубликована. Комплект остаётся у потребителя."
   : deliveryState.reason === ""

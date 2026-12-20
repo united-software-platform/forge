@@ -8,7 +8,12 @@
 // потом доставка — последний шаг. «Принято» — только при доставленном и
 // сверенном комплекте; каталог назначения процесс трогает только после
 // принятия. Настоящий компилятор и настоящий мост — вне этой проверки: их
-// покрывают контрактный тест процесса и тесты моста.
+// покрывают контрактный тест процесса и тесты моста. Задача 7.1 изменения
+// s3-layout-4: открытие называет сумму манифеста базовой Версии модели,
+// публикация — ссылку со строковой версией; пакеты стоп-знаков и отчёт
+// называют Версия модели суммой манифеста, ответа инструментов — без
+// forge.yaml и без номера. Сценарии: «Изменённое Изменение модели»,
+// «Изменённая модель», «Версия опубликована», «Принято», «Комплект доставлен».
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -89,8 +94,12 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor as
 const MODEL = 'orders';
 const PROJECT = 'experience';
 const WORK_DIR = '.tmp/model-work/wo-1';
-/** Ссылка на Версию модели — из ответа публикации; называет проект. */
-const REFERENCE = { project: PROJECT, model: MODEL, version: 1, sha256: 'a'.repeat(64) };
+/** Ссылка на Версию модели — из ответа публикации: проект, модель, версия
+ *  прото строкой и сумма манифеста модели. */
+const REFERENCE = { project: PROJECT, model: MODEL, version: 'v1', sha256: 'a'.repeat(64) };
+/** Сумма манифеста базовой Версии модели — из ответа открытия изменённого Изменения модели. */
+const BASE_SHA = 'b'.repeat(64);
+const REFERENCE_JSON = `{"project":"${PROJECT}","model":"${MODEL}","version":"v1","sha256":"${'a'.repeat(64)}"}`;
 
 function sha256(content: string): string {
   return createHash('sha256').update(content, 'utf8').digest('hex');
@@ -100,10 +109,10 @@ function shown(path: string, content: string): ShownFile {
   return { path, size: Buffer.byteLength(content, 'utf8'), sha256: sha256(content), content };
 }
 
-/** Материал, который инструменты чтения показывают на стоп-знаках. */
+/** Материал, который инструменты чтения показывают на стоп-знаках, — модуль
+ *  без файла конфигурации целей. */
 const draftFiles: ShownFile[] = [
   shown('buf.yaml', 'version: v2\n'),
-  shown('forge.yaml', 'package: forge.example\n'),
   shown('proto/forge/example/model.proto', 'syntax = "proto3";\n\nmessage Customer {\n}\n'),
   shown('vendor/googleapis/google/type/date.proto', 'syntax = "proto3";\n'),
 ];
@@ -137,8 +146,11 @@ function listing(files: readonly ShownFile[]): ToolRun {
   return done(`${JSON.stringify({ files })}\n`);
 }
 
-/** Открытие нового Изменения модели — по умолчанию; вид и базовая версия — заданием. */
-function openAnswer(options: { kind?: 'new' | 'changed'; baseVersion?: number } = {}): ToolRun {
+/** Открытие Изменения модели — по умолчанию новое; вид, сумма манифеста
+ *  базовой Версии модели и путь её комплекта — заданием: как их называет
+ *  команда open раскладки 4. */
+function openAnswer(options: { kind?: 'new' | 'changed'; baseManifestSha256?: string } = {}): ToolRun {
+  const changed = (options.kind ?? 'new') === 'changed';
   const payload = {
     status: 'opened',
     workDir: WORK_DIR,
@@ -146,7 +158,8 @@ function openAnswer(options: { kind?: 'new' | 'changed'; baseVersion?: number } 
     project: PROJECT,
     model: MODEL,
     kind: options.kind ?? 'new',
-    ...(options.baseVersion === undefined ? {} : { baseVersion: options.baseVersion }),
+    ...(options.baseManifestSha256 === undefined ? {} : { baseManifestSha256: options.baseManifestSha256 }),
+    ...(changed ? { baseKitDir: `${WORK_DIR}/base/kit` } : {}),
   };
   return done(`${JSON.stringify(payload)}\n`);
 }
@@ -185,7 +198,7 @@ interface RunOptions {
   open?: ToolRun;
   /** Ответ записи черновика; по умолчанию — записано. */
   save?: ToolRun;
-  /** Ответ публикации; по умолчанию — Версия модели 1 со ссылкой. */
+  /** Ответ публикации; по умолчанию — Версия модели со ссылкой: версия прото v1 и сумма манифеста. */
   publish?: ToolRun;
   /** Ответ очистки рабочего каталога; по умолчанию — убран. */
   cleanWork?: ToolRun;
@@ -313,12 +326,12 @@ const ACCEPTED_SEQUENCE = [
   'deliver',
 ];
 
-test('принято — публикация, очистки, доставка последним шагом; отчёт называет вид, версию и ссылку', async () => {
+test('Принято: публикация, очистки, доставка последним шагом; Версия опубликована и Комплект доставлен — отчёт называет вид, сумму манифеста и ссылку', async () => {
   const { report, harness } = await runWorkflow();
   assert.ok(report.conclusion.startsWith('Изменение модели принято.'), report.conclusion);
-  assert.match(report.conclusion, /Версия модели experience\/orders\/1 опубликована в S3/);
+  assert.match(report.conclusion, /Версия модели experience\/orders \(сумма манифеста a{64}\) опубликована в S3/);
   assert.match(report.conclusion, /доставлены в models\/experience\/orders/);
-  assert.deepEqual(report.delivery, { destination: 'models/experience/orders', delivered: true, model: 4, kit: 7, reason: '' });
+  assert.deepEqual(report.delivery, { destination: 'models/experience/orders', delivered: true, model: 3, kit: 7, reason: '' });
   assert.deepEqual(report.findings, []);
 
   // Каталог назначения по умолчанию — models/<project>/<model>; осматривается первым, до всякой работы.
@@ -345,37 +358,49 @@ test('принято — публикация, очистки, доставка 
   assert.ok(report.verified.includes('Доставка в проект — мост deliver в models/experience/orders: код 0'));
   assert.ok(report.notCovered.some((line) => line.startsWith('накат комплекта в настоящую базу данных — вне процесса')));
 
-  // Отчёт называет модель, вид, базовую версию, публикацию и очистку рабочего каталога.
+  // Отчёт называет модель, вид, публикацию суммой манифеста и очистку рабочего
+  // каталога; у нового Изменения модели базовая Версия модели не называется.
   const text = reportText(harness);
   assert.match(text, /# Изменение модели принято/);
-  assert.match(text, /Модель: orders\. Изменение модели: wo-1 — вид новое, базовая Версия модели не задана\./);
-  assert.match(text, new RegExp(`Публикация: Версия модели 1 в S3; ссылка: \\{"project":"experience","model":"orders","version":1,"sha256":"${'a'.repeat(64)}"\\}\\.`));
+  assert.match(text, /Модель: orders\. Изменение модели: wo-1 — вид новое\./);
+  assert.match(text, new RegExp(`Публикация: Версия модели experience/orders \\(сумма манифеста ${'a'.repeat(64)}\\) в S3; ссылка: ${REFERENCE_JSON}\\.`));
   assert.match(text, new RegExp(`Рабочий каталог запуска: ${WORK_DIR.replaceAll('.', '\\.')} — убран\\.`));
   assert.match(text, /Каталог назначения: models\/experience\/orders\./);
+  assert.match(text, /сверены мостом с манифестом модели, процессом — с материалом стоп-знаков/);
   assert.deepEqual(harness.cards.filter((card) => card.path !== undefined), [
     { id: 'kit', path: 'models/experience/orders/kit/README.md' },
   ]);
 });
 
-test('вид и базовая Версия модели — из ответа открытия: в пакете стоп-знака 3 и в отчёте', async () => {
-  const changed = await runWorkflow({ open: openAnswer({ kind: 'changed', baseVersion: 3 }) });
+test('Изменённая модель и Новая модель: вид и базовая Версия модели — из ответа открытия, суммой манифеста — в пакете стоп-знака 3 и в отчёте', async () => {
+  const changed = await runWorkflow({ open: openAnswer({ kind: 'changed', baseManifestSha256: BASE_SHA }) });
   assert.ok(changed.report.conclusion.startsWith('Изменение модели принято.'), changed.report.conclusion);
   assert.match(
     changed.harness.prompts['Стоп-знак 3'],
-    /1\. Вид Изменения модели: изменённое; базовая Версия модели 3\. Идентификатор Изменения модели: wo-1\./,
+    /1\. Вид Изменения модели: изменённое; базовая Версия модели — сумма манифеста b{64}\. Идентификатор Изменения модели: wo-1\./,
   );
-  assert.match(reportText(changed.harness), /Изменение модели: wo-1 — вид изменённое, базовая Версия модели 3\./);
+  assert.match(reportText(changed.harness), /Изменение модели: wo-1 — вид изменённое, базовая Версия модели — сумма манифеста b{64}\./);
 
   const fresh = await runWorkflow();
   assert.match(
     fresh.harness.prompts['Стоп-знак 3'],
     /1\. Вид Изменения модели: новое; у нового Изменения модели базовой Версии модели нет\. Идентификатор Изменения модели: wo-1\./,
   );
-  assert.match(reportText(fresh.harness), /Изменение модели: wo-1 — вид новое, базовая Версия модели не задана\./);
+  assert.match(reportText(fresh.harness), /Изменение модели: wo-1 — вид новое\./);
   // Строка о непроверенных ветке и виде снята вместе с ветками.
   for (const run of [changed, fresh]) {
     assert.ok(run.report.notCovered.every((line) => !line.includes('вид черновика') && !line.includes('ветка')));
   }
+});
+
+test('Изменённое Изменение модели: пакет стоп-знака 2 называет сумму манифеста базовой Версии модели из ответа открытия', async () => {
+  const changed = await runWorkflow({ open: openAnswer({ kind: 'changed', baseManifestSha256: BASE_SHA }) });
+  assert.match(
+    changed.harness.prompts['Стоп-знак 2'],
+    /Изменённое Изменение модели: базовая Версия модели — сумма манифеста b{64}\. Выведены только дополнения к уже сгенерированному/,
+  );
+  // Номеров Версии модели в пакетах нет — только сумма.
+  assert.doesNotMatch(changed.harness.prompts['Стоп-знак 2'], /базовая Версия модели \d/);
 });
 
 test('Имя проекта не задано — «Запуск не начался» с подсказкой аргумента, ни один Инструмент не вызван', async () => {
@@ -472,15 +497,15 @@ test('публикация не удалась — «не доведено» с 
   assert.match(silent.report.conclusion, /публикация не назвала Версию модели и ссылку/);
 });
 
-test('доставка не удалась после публикации — «не доведено» с номером Версии модели и ссылкой', async () => {
+test('доставка не удалась после публикации — «не доведено» с суммой манифеста Версии модели и ссылкой', async () => {
   for (const deliver of [
     { exitCode: 4, stdout: '', stderr: 'в назначении есть файлы, которые доставка не записывала: …\n  - kit/notes.txt — не из комплекта\n' },
     { exitCode: 3, stdout: '', stderr: 'S3 недоступен: http://127.0.0.1:9000 (ECONNREFUSED)\n' },
   ]) {
     const { report, harness } = await runWorkflow({ deliver });
     assert.ok(report.conclusion.startsWith('Изменение модели не доведено.'), `код ${deliver.exitCode}: ${report.conclusion}`);
-    assert.match(report.conclusion, /Версия модели 1, — но комплект не доставлен в models\/experience\/orders/);
-    assert.match(report.conclusion, new RegExp(`по ссылке позже, без нового запуска: \\{"project":"experience","model":"orders","version":1,"sha256":"${'a'.repeat(64)}"\\}`));
+    assert.match(report.conclusion, /Версия модели experience\/orders \(сумма манифеста a{64}\), — но комплект не доставлен в models\/experience\/orders/);
+    assert.match(report.conclusion, new RegExp(`по ссылке позже, без нового запуска: ${REFERENCE_JSON}`));
     assert.ok(report.verified.includes('Публикация Версии модели — инструмент model_versioning_publish: код 0'));
     assert.ok(report.verified.includes(`Доставка в проект — мост deliver в models/experience/orders: код ${deliver.exitCode}`));
     // Публикация и очистки — до доставки; доставка — последний шаг.
@@ -491,7 +516,7 @@ test('доставка не удалась после публикации — �
       'model_versioning_clean',
       'deliver',
     ]);
-    assert.match(reportText(harness), new RegExp(`Публикация: Версия модели 1 в S3; ссылка: \\{"project":"experience","model":"orders","version":1,"sha256":"${'a'.repeat(64)}"\\}\\.`));
+    assert.match(reportText(harness), new RegExp(`Публикация: Версия модели experience/orders \\(сумма манифеста ${'a'.repeat(64)}\\) в S3; ссылка: ${REFERENCE_JSON}\\.`));
     assert.equal(report.delivery.delivered, false);
     assert.deepEqual([report.delivery.model, report.delivery.kit], [0, 0]);
     assert.equal(harness.cards.some((card) => card.id === 'kit'), false, 'карточка инструкции не опубликована');
@@ -571,7 +596,7 @@ test('очистка рабочего каталога не удалась — �
   assert.ok(report.conclusion.startsWith('Изменение модели принято.'), report.conclusion);
   assert.ok(report.notCovered.some((line) => line.startsWith('рабочий каталог запуска не убран')));
   assert.match(reportText(harness), new RegExp(`Рабочий каталог запуска: ${WORK_DIR.replaceAll('.', '\\.')} — не убран: причина — в разделе «Что не проверено»`));
-  assert.deepEqual(report.delivery, { destination: 'models/experience/orders', delivered: true, model: 4, kit: 7, reason: '' });
+  assert.deepEqual(report.delivery, { destination: 'models/experience/orders', delivered: true, model: 3, kit: 7, reason: '' });
   assert.ok(harness.calls.some((call) => call.kind === 'call' && call.tool === 'model_versioning_clean'));
 });
 

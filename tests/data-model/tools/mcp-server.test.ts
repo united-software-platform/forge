@@ -8,7 +8,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { resolve } from 'node:path';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { join, relative, resolve } from 'node:path';
 import { InvokeToolUseCase } from '../../../src/data-model/tools/application/invoke-tool.ts';
 import { createToolsServer } from '../../../src/data-model/tools/infrastructure/mcp/server.ts';
 import { toolDefinitions } from '../../../src/data-model/tools/infrastructure/catalog.ts';
@@ -152,7 +153,7 @@ test('форма результата чтения: перечень файло�
   };
   const paths = payload.files.map((file) => file.path);
   assert.equal(paths.includes('buf.yaml'), true, `файлы: ${paths.join(', ')}`);
-  assert.equal(paths.includes('forge.yaml'), true, 'модуль целиком: конфигурация целей');
+  assert.equal(paths.includes('forge.yaml'), false, 'файла конфигурации целей в перечне нет');
   assert.equal(paths.includes('vendor/googleapis/google/type/date.proto'), true, 'модуль целиком: vendor/');
   assert.equal(paths.includes('proto/experience/example/v1/example.proto'), true, 'файл модели — по адресу пространства имён');
   for (const file of payload.files) {
@@ -160,6 +161,29 @@ test('форма результата чтения: перечень файло�
     assert.equal(file.size, Buffer.byteLength(file.content, 'utf8'));
   }
   await client.close();
+});
+
+test('Прежний forge.yaml: файл конфигурации целей в каталоге проекта не возвращён, прочие файлы модуля возвращены', async () => {
+  const client = await connect();
+  const projectDir = await mkdtemp(join(forgeRoot, '.tmp/tools-mcp-former-config-'));
+  const project = relative(forgeRoot, projectDir);
+  try {
+    await mkdir(join(projectDir, 'proto'));
+    await writeFile(join(projectDir, 'buf.yaml'), 'version: v2\n');
+    await writeFile(join(projectDir, 'forge.yaml'), 'targets: {}\n');
+    await writeFile(join(projectDir, 'proto', 'model.proto'), 'syntax = "proto3";\n');
+    const response = (await client.callTool({ name: 'read_draft', arguments: { project } })) as ToolResponse;
+    assert.equal(response.isError === true, false, 'не отказ');
+    const payload = response.structuredContent as { files: { path: string; content: string }[] };
+    assert.deepEqual(
+      payload.files.map((file) => file.path),
+      ['buf.yaml', 'proto/model.proto'],
+      'файл конфигурации целей не читается',
+    );
+  } finally {
+    await client.close();
+    await rm(projectDir, { recursive: true, force: true });
+  }
 });
 
 test('read_apply_data_kit: результат команды экспорта документом — код 0 и комплект в stdout', async () => {

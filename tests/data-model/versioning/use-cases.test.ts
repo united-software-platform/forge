@@ -1,10 +1,12 @@
-// Задача 3.3 и 2.2: сценарии open, save и clean на заглушках портов —
-// новое и изменённое открытие с проектом, добавление и удаление файлов
-// в зеркале черновика, каталог без записи, повторная очистка.
-// Задача 5.4 изменения s3-layout-3: изменённая модель открывается
-// по манифесту раскладки 3 — модуль в model/<номер>/, комплект — changeset
-// из истории и состояние из apply-data/<номер>/, без упаковки; импорт
-// требует файл модели по адресу пространства имён.
+// Задача 4.4 изменения s3-layout-4: сценарии open, save и clean на заглушках
+// портов — новое и изменённое открытие с проектом, добавление и удаление
+// файлов в зеркале черновика, каталог без записи, повторная очистка.
+// Изменённая модель открывается по манифесту в корне адреса — вид
+// и baseManifestSha256 из манифеста, модуль — в корень рабочего каталога,
+// комплект — в base/kit/ по правилу раскладки; модель без манифеста
+// в корне адреса открывается как новая — прежние раскладки не читаются
+// и не переносятся; импорт требует файл модели по адресу пространства имён
+// и отказывает при манифесте в корне адреса.
 
 const PROJECT = 'experience';
 
@@ -21,7 +23,6 @@ import type {
   BucketSetup,
   ChangeIdGenerator,
   KitDataExport,
-  LatestVersion,
   PackagingReader,
   PackagingSource,
   PackagingWriter,
@@ -48,13 +49,13 @@ class MemoryWorkingCopies implements WorkingCopies {
   readonly written: { workDir: string; files: readonly StoredFile[] }[] = [];
   readonly removed: string[] = [];
 
-  async create(input: { project: string; model: string; changeId: string; baseVersion?: number }): Promise<{ workDir: string }> {
+  async create(input: { project: string; model: string; changeId: string; baseManifestSha256?: string }): Promise<{ workDir: string }> {
     const workDir = `.tmp/model-work/${input.changeId}`;
     const record: WorkingCopyRecord = {
       project: input.project,
       model: input.model,
       changeId: input.changeId,
-      ...(input.baseVersion === undefined ? {} : { baseVersion: input.baseVersion }),
+      ...(input.baseManifestSha256 === undefined ? {} : { baseManifestSha256: input.baseManifestSha256 }),
     };
     this.records.set(workDir, record);
     return { workDir };
@@ -64,10 +65,10 @@ class MemoryWorkingCopies implements WorkingCopies {
     return this.records.get(workDir) ?? null;
   }
 
-  async markPublished(workDir: string, version: number, manifestSha256: string): Promise<void> {
+  async markPublished(workDir: string, manifestSha256: string): Promise<void> {
     const record = this.records.get(workDir);
     if (record !== undefined) {
-      this.records.set(workDir, { ...record, publishedVersion: version, publishedSha256: manifestSha256 });
+      this.records.set(workDir, { ...record, publishedManifestSha256: manifestSha256 });
     }
   }
 
@@ -82,15 +83,15 @@ class MemoryWorkingCopies implements WorkingCopies {
 }
 
 class MemoryReader implements VersioningReader {
-  latest: LatestVersion | null = null;
-  versionFiles = new Map<string, readonly StoredFile[]>();
+  manifest: PublishedVersion | null = null;
+  areaFiles = new Map<string, readonly StoredFile[]>();
 
-  async latestVersion(project: string, model: string): Promise<LatestVersion | null> {
-    return this.latest === null ? null : { ...this.latest };
+  async readManifest(project: string, model: string): Promise<PublishedVersion | null> {
+    return this.manifest === null ? null : { manifest: this.manifest.manifest, manifestSha256: this.manifest.manifestSha256 };
   }
 
-  async readVersionFiles(project: string, model: string, version: number, area: 'model' | 'kit'): Promise<readonly StoredFile[] | null> {
-    return this.versionFiles.get(`${project}/${model}/${version}/${area}`) ?? null;
+  async readAreaFiles(project: string, model: string, area: 'model' | 'kit'): Promise<readonly StoredFile[] | null> {
+    return this.areaFiles.get(area) ?? null;
   }
 }
 
@@ -117,7 +118,7 @@ class MemoryStorage implements ModelStorage {
 
   async publishVersion(snapshot: VersionSnapshot): Promise<PublishedVersion> {
     this.versions.push(snapshot);
-    return { manifest: { project: snapshot.project, model: snapshot.model, version: snapshot.version, layout: 3, files: [] }, manifestSha256: 'm'.repeat(64) };
+    return { manifest: { project: snapshot.project, model: snapshot.model, version: 'v1', layout: 4, files: [] }, manifestSha256: 'm'.repeat(64) };
   }
 }
 
@@ -166,17 +167,17 @@ test('открытие новой модели: пустой рабочий ка
   });
 });
 
-test('Изменённая модель: открытие по манифесту раскладки 3 — модуль в корень каталога', async () => {
+test('Изменённая модель: вид и baseManifestSha256 из манифеста в корне адреса, модуль — в корень каталога', async () => {
   const { reader, open, workingCopies } = setup();
-  reader.latest = { version: 3, manifestSha256: 'a'.repeat(64) };
-  reader.versionFiles.set(
-    `${PROJECT}/kwork/3/model`,
+  reader.manifest = { manifest: { project: PROJECT, model: 'kwork', version: 'v1', layout: 4, files: [] }, manifestSha256: 'a'.repeat(64) };
+  reader.areaFiles.set(
+    'model',
     [
       { path: 'model/buf.yaml', bytes: new TextEncoder().encode('b') },
       { path: 'model/proto/experience/kwork/v1/kwork.proto', bytes: new TextEncoder().encode('p') },
     ],
   );
-  reader.versionFiles.set(`${PROJECT}/kwork/3/kit`, [
+  reader.areaFiles.set('kit', [
     { path: 'kit/changelogs/root-changelog.xml', bytes: new TextEncoder().encode('<root/>') },
     { path: 'kit/changelogs/objects/types/Version20261210000000_create_type_role.sql', bytes: new TextEncoder().encode('-- sql') },
     { path: 'kit/opensearch/order.json', bytes: new TextEncoder().encode('{}') },
@@ -190,7 +191,7 @@ test('Изменённая модель: открытие по манифест�
     project: PROJECT,
     model: 'kwork',
     kind: 'changed',
-    baseVersion: 3,
+    baseManifestSha256: 'a'.repeat(64),
     baseKitDir: '.tmp/model-work/c-1/base/kit',
   });
   assert.deepEqual(
@@ -200,18 +201,18 @@ test('Изменённая модель: открытие по манифест�
   );
 });
 
-test('Комплект собран по манифесту: changeset из истории, состояние из apply-data/<номер>/, без упаковки', async () => {
+test('Комплект собран по правилу раскладки: changeset из дерева Liquibase, состояние из opensearch/v1/, без упаковки', async () => {
   const { reader, open, workingCopies } = setup();
-  reader.latest = { version: 3, manifestSha256: 'a'.repeat(64) };
-  reader.versionFiles.set(`${PROJECT}/kwork/3/model`, [
+  reader.manifest = { manifest: { project: PROJECT, model: 'kwork', version: 'v1', layout: 4, files: [] }, manifestSha256: 'a'.repeat(64) };
+  reader.areaFiles.set('model', [
     { path: 'model/buf.yaml', bytes: new TextEncoder().encode('b') },
     { path: 'model/proto/experience/kwork/v1/kwork.proto', bytes: new TextEncoder().encode('p') },
   ]);
-  // Заглушка порта чтения возвращает файлы по записям манифеста раскладки 3:
-  // changeset приходят ключами истории, корневой changelog, Index JSON
-  // и дополнения mapping — ключами состояния apply-data/<номер>/;
-  // записи упаковки читатель версии не отдаёт.
-  reader.versionFiles.set(`${PROJECT}/kwork/3/kit`, [
+  // Заглушка порта чтения возвращает файлы по правилу раскладки:
+  // changeset приходят из дерева Liquibase, корневой changelog, Index JSON
+  // и дополнения mapping — из opensearch/v1/; записи упаковки читатель
+  // области не отдаёт.
+  reader.areaFiles.set('kit', [
     { path: 'kit/changelogs/root-changelog.xml', bytes: new TextEncoder().encode('<root/>') },
     { path: 'kit/changelogs/objects/types/Version20261210000000_create_type_role.sql', bytes: new TextEncoder().encode('-- sql') },
     { path: 'kit/opensearch/order.json', bytes: new TextEncoder().encode('{}') },
@@ -222,7 +223,7 @@ test('Комплект собран по манифесту: changeset из ис
   assert.ok(output.status === 'opened');
   if (output.status !== 'opened') return;
   assert.equal(output.kind, 'changed');
-  assert.equal(output.baseVersion, 3);
+  assert.equal(output.baseManifestSha256, 'a'.repeat(64));
   assert.deepEqual(
     workingCopies.written[1].files.map((file) => file.path),
     [
@@ -231,8 +232,25 @@ test('Комплект собран по манифесту: changeset из ис
       'base/kit/opensearch/order.json',
       'base/kit/opensearch-mapping/order.json',
     ],
-    'в base/kit/ — changeset истории, состояние Версии модели; без драйвера, инструкции, сценария и манифеста комплекта',
+    'в base/kit/ — changeset дерева Liquibase, корневой changelog и индексы; без драйвера, инструкции, сценария и манифеста комплекта',
   );
+});
+
+test('Прежние раскладки не читаются и не переносятся: модели без манифеста в корне адреса открываются как новые', async () => {
+  const { open, workingCopies } = setup();
+  // Манифеста в корне адреса нет — даже если в бакете лежат объекты прежних
+  // раскладок (model/1/, apply-data/1/, model/latest.json): код их
+  // не читает, прежняя область не изменяется.
+  const output = await open.execute({ project: PROJECT, model: 'achievement-case' });
+  assert.deepEqual(output, {
+    status: 'opened',
+    workDir: '.tmp/model-work/c-1',
+    changeId: 'c-1',
+    project: PROJECT,
+    model: 'achievement-case',
+    kind: 'new',
+  });
+  assert.deepEqual(workingCopies.written, [], 'ничего не скачано');
 });
 
 test('Модуль вне пространства имён — импорт отказывает с адресом пространства имён', async () => {
@@ -250,25 +268,42 @@ test('Модуль вне пространства имён — импорт о�
   assert.deepEqual(storage.versions, [], 'в S3 записи нет');
 });
 
-test('Модель уже в S3 — импорт отказывает', async () => {
-  const { importModel, reader, filesSource } = setup();
-  reader.latest = { version: 1, manifestSha256: 'a'.repeat(64) };
+test('Импорт публикует первую Версию модели', async () => {
+  const { importModel, filesSource, storage, workingCopies } = setup();
   filesSource.moduleFiles = [
     { path: 'buf.yaml', bytes: new Uint8Array(1) },
     { path: 'proto/experience/kwork/v1/kwork.proto', bytes: new Uint8Array(2) },
   ];
 
   const output = await importModel.execute({ project: PROJECT, model: 'kwork', from: 'models/kwork' });
-  assert.deepEqual(output, { status: 'refused', reason: `у модели ${PROJECT}/kwork уже есть Версия модели 1` });
+  assert.equal(output.status, 'published');
+  if (output.status === 'published') {
+    assert.equal(output.version, 'v1');
+    assert.deepEqual(Object.keys(output.reference).sort(), ['model', 'project', 'sha256', 'version']);
+  }
+  assert.equal(storage.versions.length, 1, 'опубликована одна Версия модели');
+  assert.deepEqual(workingCopies.removed, ['.tmp/model-work/import-c-1'], 'временный рабочий каталог удалён');
+});
+
+test('Модель уже в S3 — импорт отказывает при манифесте в корне адреса', async () => {
+  const { importModel, reader, filesSource } = setup();
+  reader.manifest = { manifest: { project: PROJECT, model: 'kwork', version: 'v1', layout: 4, files: [] }, manifestSha256: 'a'.repeat(64) };
+  filesSource.moduleFiles = [
+    { path: 'buf.yaml', bytes: new Uint8Array(1) },
+    { path: 'proto/experience/kwork/v1/kwork.proto', bytes: new Uint8Array(2) },
+  ];
+
+  const output = await importModel.execute({ project: PROJECT, model: 'kwork', from: 'models/kwork' });
+  assert.deepEqual(output, { status: 'refused', reason: `у модели ${PROJECT}/kwork уже есть манифест в корне адреса — Версия модели опубликована` });
 });
 
 test('базовая версия неполна — отказ', async () => {
   const { reader, open } = setup();
-  reader.latest = { version: 3, manifestSha256: 'a'.repeat(64) };
+  reader.manifest = { manifest: { project: PROJECT, model: 'kwork', version: 'v1', layout: 4, files: [] }, manifestSha256: 'a'.repeat(64) };
   const output = await open.execute({ project: PROJECT, model: 'kwork' });
   assert.equal(output.status, 'refused');
   if (output.status === 'refused') {
-    assert.match(output.reason, /базовая Версия модели 3 не читается/);
+    assert.match(output.reason, /базовая Версия модели не читается: манифеста в корне адреса/);
   }
 });
 

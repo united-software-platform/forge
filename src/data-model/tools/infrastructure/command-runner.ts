@@ -2,7 +2,8 @@
 // без оболочки, корень forge — каталог запуска, окружение — копия окружения
 // сервера с добавками вызова. Значения уходят аргументами процесса — спец-
 // символы не интерпретируются. Превышение предела ожидания и вывода 16 МиБ
-// останавливают процесс и дают отказ; потоки собираются целиком.
+// останавливают процесс и дают отказ; потоки собираются кусками и
+// декодируются один раз — кусок может разрезать многобайтный символ UTF-8.
 
 import { spawn } from 'node:child_process';
 import { ToolResult } from '../domain/tool.ts';
@@ -28,8 +29,8 @@ export class NodeToolCommandRunner implements ToolCommandRunner {
   run(command: ToolCommand, envAdditions: NodeJS.ProcessEnv): Promise<ToolRunOutcome> {
     const argv = [command.script, ...command.args];
     return new Promise<ToolRunOutcome>((resolveRun) => {
-      let stdout = '';
-      let stderr = '';
+      const stdout: Buffer[] = [];
+      const stderr: Buffer[] = [];
       let outputBytes = 0;
       let exceeded: string | undefined;
       let settled = false;
@@ -47,7 +48,7 @@ export class NodeToolCommandRunner implements ToolCommandRunner {
 
       child.stdout.on('data', (chunk: Buffer) => {
         if (collect(chunk)) {
-          stdout += chunk.toString();
+          stdout.push(chunk);
         } else if (exceeded === undefined) {
           exceeded = `вывод команды превысил ${OUTPUT_LIMIT_BYTES} байт`;
           child.kill('SIGKILL');
@@ -55,7 +56,7 @@ export class NodeToolCommandRunner implements ToolCommandRunner {
       });
       child.stderr.on('data', (chunk: Buffer) => {
         if (collect(chunk)) {
-          stderr += chunk.toString();
+          stderr.push(chunk);
         } else if (exceeded === undefined) {
           exceeded = `вывод команды превысил ${OUTPUT_LIMIT_BYTES} байт`;
           child.kill('SIGKILL');
@@ -84,8 +85,8 @@ export class NodeToolCommandRunner implements ToolCommandRunner {
           result: new ToolResult({
             command: [`node`, ...argv].join(' '),
             exitCode,
-            stdout,
-            stderr,
+            stdout: Buffer.concat(stdout).toString('utf8'),
+            stderr: Buffer.concat(stderr).toString('utf8'),
           }),
         });
       };

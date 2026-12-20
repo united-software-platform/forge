@@ -1,8 +1,9 @@
-// Задачи 4.3 и 1.3: init — сценарии требований «Подготовка новой модели»
-// и «Дата без реестра пакетов» дельты model-formation: четыре файла,
-// отказ при существующем модуле, forge.yaml не трогается, Date компилируется
-// копией из forge. Пространство имён — из записи рабочего каталога.
-// Нужен buf, службы не нужны (D12).
+// Задача 3.1: init — сценарии требований «Подготовка новой модели»
+// и «Дата без реестра пакетов» дельты model-formation: buf.yaml, date.proto
+// и файл модели пространства имён — без forge.yaml; отказ при существующем
+// модуле; существующий forge.yaml не читается и не изменяется; Date
+// компилируется копией из forge. Пространство имён — из записи рабочего
+// каталога. Нужен buf, службы не нужны (D12).
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -55,13 +56,14 @@ test.after(async () => {
   await rm(join(forgeRoot, '.tmp/scaffold'), { recursive: true, force: true });
 });
 
-test('пустой проект: init создаёт четыре файла модуля', async () => {
+test('пустой проект: init создаёт buf.yaml, date.proto и файл модели', async () => {
   const project = await tempProject();
 
   const output = await toolset(project).init.execute();
 
   assert.equal(output.status, 'ok');
-  // Сценарий «Пустой проект»: созданы buf.yaml, forge.yaml, date.proto и model.proto.
+  // Сценарий «Пустой проект»: созданы buf.yaml, date.proto и model.proto —
+  // файла forge.yaml нет.
   assert.equal(
     await readFile(join(project, 'buf.yaml'), 'utf8'),
     [
@@ -78,17 +80,7 @@ test('пустой проект: init создаёт четыре файла м�
       '',
     ].join('\n'),
   );
-  assert.equal(
-    await readFile(join(project, 'forge.yaml'), 'utf8'),
-    [
-      'targets:',
-      '  postgresql:',
-      '    schema: public',
-      '  opensearch:',
-      '    index_prefix: ""',
-      '',
-    ].join('\n'),
-  );
+  assert.equal(existsSync(join(project, 'forge.yaml')), false, 'файла forge.yaml нет');
   // Ресурс date.proto — копия из forge, байт в байт.
   assert.equal(
     await readFile(join(project, 'vendor/googleapis/google/type/date.proto'), 'utf8'),
@@ -113,14 +105,15 @@ test('модуль уже есть: init отказывает, файлы не �
   assert.equal(existsSync(join(project, 'proto')), false);
 });
 
-test('существующий forge.yaml: init не трогает его', async () => {
+test('существующий forge.yaml: init не читает и не изменяет его', async () => {
   const custom = 'targets:\n  postgresql:\n    schema: billing\n';
   const project = await tempProject([{ path: 'forge.yaml', content: custom }]);
 
   const output = await toolset(project).init.execute();
 
   assert.equal(output.status, 'ok');
-  // Сценарий «Существующий forge.yaml»: файл не изменён.
+  // Сценарий «Существующий forge.yaml»: файл не изменён и не читается —
+  // конфигурация целей упразднена.
   assert.equal(await readFile(join(project, 'forge.yaml'), 'utf8'), custom);
 });
 

@@ -1,8 +1,8 @@
-// Сценарий «Импортировать модель»: однократная публикация Версии модели 1
-// из каталога рабочего дерева — модуль модели и apply-data/ копируются
-// во временный рабочий каталог и публикуются сценарием публикации.
-// У модели уже есть Версия модели или материал неполон — отказ; временный
-// рабочий каталог убирается в любом случае.
+// Сценарий «Импортировать модель»: однократная публикация первой Версии
+// модели из каталога рабочего дерева — модуль модели и apply-data/
+// копируются во временный рабочий каталог и публикуются сценарием
+// публикации. В корне адреса модели уже есть манифест или материал
+// неполон — отказ; временный рабочий каталог убирается в любом случае.
 
 import type { ChangeIdGenerator, VersioningReader, WorkingCopies, WorkingFilesSource } from './contracts.ts';
 import { ModelAddress } from '../domain/versioning.ts';
@@ -35,9 +35,9 @@ export class ImportModelUseCase {
   async execute(input: ImportModelInput): Promise<ImportModelOutput> {
     const address = ModelAddress.from(input.project, input.model);
 
-    const latest = await this.deps.reader.latestVersion(address.project, address.model);
-    if (latest !== null) {
-      return { status: 'refused', reason: `у модели ${address.project}/${address.model} уже есть Версия модели ${latest.version}` };
+    const current = await this.deps.reader.readManifest(address.project, address.model);
+    if (current !== null) {
+      return { status: 'refused', reason: `у модели ${address.project}/${address.model} уже есть манифест в корне адреса — Версия модели опубликована` };
     }
 
     const changeId = this.deps.changeIds.next();
