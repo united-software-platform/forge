@@ -1,7 +1,8 @@
-// Создание модуля новой модели (D9): buf.yaml без зависимостей, forge.yaml,
-// копия google/type/date.proto из ресурса модуля и model.proto в каталоге
-// пакета. Существующий forge.yaml не трогается; removeCreated удаляет
-// созданные файлы и опустевшие каталоги до корня проекта.
+// Создание модуля новой модели (D9): buf.yaml без зависимостей, копия
+// google/type/date.proto из ресурса модуля и model.proto в каталоге пакета.
+// Конфигурации целей нет — forge.yaml не создаётся и не читается;
+// removeCreated удаляет созданные файлы и опустевшие каталоги до корня
+// проекта.
 
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, rm, writeFile } from 'node:fs/promises';
@@ -23,13 +24,6 @@ breaking:
     - FILE
 `;
 
-const FORGE_YAML = `targets:
-  postgresql:
-    schema: public
-  opensearch:
-    index_prefix: ""
-`;
-
 const DATE_PROTO = 'vendor/googleapis/google/type/date.proto';
 
 export class ScaffoldWriter {
@@ -48,12 +42,6 @@ export class ScaffoldWriter {
     if (!existsSync(bufYaml)) {
       await writeFile(bufYaml, BUF_YAML, 'utf8');
       created.push('buf.yaml');
-    }
-
-    const forgeYaml = join(this.projectDir, 'forge.yaml');
-    if (!existsSync(forgeYaml)) {
-      await writeFile(forgeYaml, FORGE_YAML, 'utf8');
-      created.push('forge.yaml');
     }
 
     const dateProto = join(this.projectDir, DATE_PROTO);

@@ -1,7 +1,10 @@
 // Сценарий «Открыть Изменение модели»: новый идентификатор, рабочий каталог
-// запуска; у модели есть Версия модели — модуль модели базовой версии
-// скачивается в корень каталога. Выход — вид Изменения модели: новое или
-// изменённое — и базовая Версия модели [CLAR-008].
+// запуска; у модели есть Версия модели — манифест в корне адреса — модуль
+// модели скачивается в корень каталога, комплект базовой Версии модели —
+// в base/kit/ по правилу раскладки. Выход — вид Изменения модели: новое
+// или изменённое — и сумма манифеста базовой Версии модели [CLAR-008].
+// Модели без манифеста в корне адреса открываются как новые: прежние
+// раскладки не читаются и не переносятся.
 
 import type { ChangeIdGenerator, VersioningReader, WorkingCopies } from './contracts.ts';
 import { ChangeId, ModelAddress } from '../domain/versioning.ts';
@@ -19,7 +22,9 @@ export type OpenChangeOutput =
       readonly project: string;
       readonly model: string;
       readonly kind: 'new' | 'changed';
-      readonly baseVersion?: number;
+      /** Сумма манифеста базовой Версии модели — для изменённого Изменения
+       *  модели: публикация сверяет с ней действующую Версию модели. */
+      readonly baseManifestSha256?: string;
       /** Путь комплекта базовой Версии модели в рабочем каталоге — для
        *  изменённого Изменения модели: вывод, подготовка и Сверка 2 получают
        *  его аргументом base_kit. */
@@ -43,17 +48,17 @@ export class OpenChangeUseCase {
   async execute(input: OpenChangeInput): Promise<OpenChangeOutput> {
     const address = ModelAddress.from(input.project, input.model);
 
-    const latest = await this.deps.reader.latestVersion(address.project, address.model);
+    const current = await this.deps.reader.readManifest(address.project, address.model);
     const changeId = ChangeId.from(this.deps.changeIds.next());
 
     const { workDir } = await this.deps.workingCopies.create({
       project: address.project,
       model: address.model,
       changeId: changeId.value,
-      ...(latest === null ? {} : { baseVersion: latest.version }),
+      ...(current === null ? {} : { baseManifestSha256: current.manifestSha256 }),
     });
 
-    if (latest === null) {
+    if (current === null) {
       return {
         status: 'opened',
         workDir,
@@ -64,13 +69,13 @@ export class OpenChangeUseCase {
       };
     }
 
-    // Модуль модели базовой версии — в корень рабочего каталога: путь
-    // области model/<файл> становится <файл>.
-    const baseFiles = await this.deps.reader.readVersionFiles(address.project, address.model, latest.version, 'model');
+    // Модуль модели базовой Версии модели — в корень рабочего каталога:
+    // путь области model/<файл> становится <файл>.
+    const baseFiles = await this.deps.reader.readAreaFiles(address.project, address.model, 'model');
     if (baseFiles === null) {
       return {
         status: 'refused',
-        reason: `базовая Версия модели ${latest.version} не читается: манифеста версии нет`,
+        reason: `базовая Версия модели не читается: манифеста в корне адреса ${address.root} нет`,
       };
     }
     await this.deps.workingCopies.writeFiles(
@@ -78,17 +83,16 @@ export class OpenChangeUseCase {
       baseFiles.map((file) => ({ path: file.path.slice('model/'.length), bytes: file.bytes })),
     );
 
-    // Комплект базовой Версии модели — в base/kit/: записи манифеста
-    // раскладки 3 с путями kit/changelogs/, kit/opensearch/ и
-    // kit/opensearch-mapping/ читаются по ключам — changeset из истории
-    // наката, состояние из apply-data/<номер>/; упаковка не нужна — вывод
-    // читает сгенерированное, сборка копирует файлы, Накат применяет
-    // changelog и индексы.
-    const baseKitFiles = await this.deps.reader.readVersionFiles(address.project, address.model, latest.version, 'kit');
+    // Комплект базовой Версии модели — в base/kit/ по правилу раскладки:
+    // changeset — из дерева Liquibase, корневой changelog, Index JSON
+    // и дополнения mapping — из apply-data/opensearch/v1/; упаковка
+    // не нужна — вывод читает сгенерированное, сборка копирует файлы,
+    // Накат применяет changelog и индексы.
+    const baseKitFiles = await this.deps.reader.readAreaFiles(address.project, address.model, 'kit');
     if (baseKitFiles === null) {
       return {
         status: 'refused',
-        reason: `комплект базовой Версии модели ${latest.version} не читается: манифеста версии нет`,
+        reason: `комплект базовой Версии модели не читается: манифеста в корне адреса ${address.root} нет`,
       };
     }
     const baseKitDir = `${workDir}/base/kit`;
@@ -106,7 +110,7 @@ export class OpenChangeUseCase {
       project: address.project,
       model: address.model,
       kind: 'changed',
-      baseVersion: latest.version,
+      baseManifestSha256: current.manifestSha256,
       baseKitDir,
     };
   }

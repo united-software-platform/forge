@@ -11,11 +11,12 @@
 // Накат, откат и уборка — общий модуль tests/support/apply-training-project.ts.
 
 import pg from 'pg';
-import { cp, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import {
   applyTrainingProject,
   changesetFilePaths,
+  copyProjectWithoutConfig,
   dropDatabase,
   dropIndices,
   dropIndicesWithPrefix,
@@ -28,7 +29,6 @@ import {
   runDbVerifyTool,
   runLiquibaseUpdate,
   runOutputTool,
-  trainingProjectDir,
 } from '../../support/apply-training-project.ts';
 import { OBJECT_KIND_ORDER, renderRootChangelog } from '../../../src/data-model/apply/infrastructure/liquibase/root-changelog.ts';
 
@@ -41,8 +41,47 @@ const BASE_KIT_DIR = join(WORK_DIR, 'base-kit');
 const CUMULATIVE_DIR = join(WORK_DIR, 'cumulative');
 const DELTA_DATABASE = 'forge_apply_data_check_delta';
 
+/** Учебные модели без forge.yaml — доказательство вывода без файла
+ *  конфигурации целей; эталон — ожидаемые данные наката. */
+const PREP_DIR = '.tmp/apply-data-working';
+const PROJECT_DIR = join(PREP_DIR, 'project');
+const CHANGED_DIR = join(PREP_DIR, 'project-changed');
+const EXPECTED_DIR = join(import.meta.dirname, '../../support/project/expected');
+
 /** Изменённый учебный проект — фикстура дополнений черновика. */
-const changedProjectDir = join(import.meta.dirname, '../../support/project-changed');
+const changedSourceDir = join(import.meta.dirname, '../../support/project-changed');
+
+/** Эталон учебного проекта: changelogs и Index JSON ожидаемого вывода. */
+async function expectedFiles(): Promise<Map<string, string>> {
+  const files = new Map<string, string>();
+  const walk = async (dir: string, prefix: string): Promise<void> => {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        await walk(join(dir, entry.name), `${prefix}${entry.name}/`);
+      } else {
+        files.set(`${prefix}${entry.name}`, await readFile(join(dir, entry.name), 'utf8'));
+      }
+    }
+  };
+  await walk(join(EXPECTED_DIR, 'changelogs'), 'changelogs/');
+  await walk(join(EXPECTED_DIR, 'opensearch'), 'opensearch/');
+  return files;
+}
+
+/** Сверка вывода с эталоном: changelogs — с точностью до отметки времени,
+ *  Index JSON — байт в байт, имена без префикса. */
+async function expectMatchesEtalon(files: ReadonlyMap<string, string>): Promise<void> {
+  const expected = await expectedFiles();
+  const changelogs = (source: ReadonlyMap<string, string>) =>
+    new Map([...source].filter(([path]) => path.startsWith('changelogs/')));
+  expectEqualUpToTimestamps(changelogs(files), changelogs(expected), 'вывод без forge.yaml', 'эталон');
+  for (const [path, content] of expected) {
+    if (!path.startsWith('opensearch/')) continue;
+    if (files.get(path) !== content) {
+      fail(`Index JSON отличается от эталона: ${path}`);
+    }
+  }
+}
 
 function fail(message: string): never {
   console.error(message);
@@ -116,15 +155,22 @@ async function main(): Promise<void> {
   requireSecrets();
   await dropIndicesWithPrefix(INDEX_PREFIX);
 
-  // 1. Первый вывод и повторный: те же файлы с точностью до отметки времени.
-  const firstFiles = await runOutputTool(trainingProjectDir);
-  const secondFiles = await runOutputTool(trainingProjectDir);
+  // 0. Учебные модели без forge.yaml: вывод работает без файла конфигурации.
+  await copyProjectWithoutConfig(PROJECT_DIR, join(import.meta.dirname, '../../support/project'));
+  await copyProjectWithoutConfig(CHANGED_DIR, changedSourceDir);
+
+  // 1. Первый вывод — сверен с эталоном, повторный — те же файлы
+  // с точностью до отметки времени.
+  const firstFiles = await runOutputTool(PROJECT_DIR);
+  await expectMatchesEtalon(firstFiles);
+  const secondFiles = await runOutputTool(PROJECT_DIR);
   expectEqualUpToTimestamps(secondFiles, firstFiles, 'повторный вывод', 'первый вывод');
 
   // 2. Накат к пустым службам, откат всех changeset и повторный накат.
   const applied = await applyTrainingProject({
     databaseName: DATABASE_NAME,
     indexPrefix: INDEX_PREFIX,
+    projectDir: PROJECT_DIR,
   });
 
   // 3. Полнота подключения: строк databasechangelog столько же, сколько файлов changeset.
@@ -141,8 +187,8 @@ async function main(): Promise<void> {
   // 4. Изменённый черновик: дополнения к цели базовой Версии модели и к пустой.
   await rm(WORK_DIR, { recursive: true, force: true });
   await mkdir(WORK_DIR, { recursive: true });
-  await cp(join(trainingProjectDir, 'apply-data'), BASE_KIT_DIR, { recursive: true });
-  const deltaFiles = await runOutputTool(changedProjectDir, ['--base-kit', BASE_KIT_DIR]);
+  await cp(join(PROJECT_DIR, 'apply-data'), BASE_KIT_DIR, { recursive: true });
+  const deltaFiles = await runOutputTool(CHANGED_DIR, ['--base-kit', BASE_KIT_DIR]);
 
   const deltaChangesets = [...deltaFiles.keys()].filter((path) => path.startsWith('changelogs/objects/') && path.endsWith('.sql'));
   const deltaSqlNames = deltaChangesets.map((path) => path.split('/').pop() ?? '');
@@ -174,7 +220,7 @@ async function main(): Promise<void> {
     const rowsAfterBase = await changelogRowCount(DELTA_DATABASE);
 
     const deltaUpdate = await runLiquibaseUpdate(
-      join(changedProjectDir, 'apply-data', 'changelogs', 'root-changelog.xml'),
+      join(CHANGED_DIR, 'apply-data', 'changelogs', 'root-changelog.xml'),
       DELTA_DATABASE,
     );
     if (deltaUpdate !== 0) fail('накат дополнений на цель базовой Версии модели не прошёл');
@@ -187,13 +233,13 @@ async function main(): Promise<void> {
       ['postgresql', { database: DELTA_DATABASE }],
       ['opensearch', { indexPrefix: INDEX_PREFIX }],
     ] as const) {
-      const code = await runDbVerifyTool(changedProjectDir, target, options);
+      const code = await runDbVerifyTool(CHANGED_DIR, target, options);
       if (code !== 0) fail(`Сверка 3 (${target}) на цели базовой Версии модели дала код ${code}`);
     }
 
     // Откат дополнений: созданное ими исчезло, значение перечисления осталось.
     const rollback = await runLiquibaseUpdate(
-      join(changedProjectDir, 'apply-data', 'changelogs', 'root-changelog.xml'),
+      join(CHANGED_DIR, 'apply-data', 'changelogs', 'root-changelog.xml'),
       DELTA_DATABASE,
       'rollback-count',
       deltaChangesets.length,
@@ -204,7 +250,7 @@ async function main(): Promise<void> {
     const values = await enumValues(DELTA_DATABASE, 'order_status');
     if (!values.includes('ORDER_STATUS_CANCELLED')) fail('после отката дополнений значение перечисления исчезло — откат не пуст');
     const again = await runLiquibaseUpdate(
-      join(changedProjectDir, 'apply-data', 'changelogs', 'root-changelog.xml'),
+      join(CHANGED_DIR, 'apply-data', 'changelogs', 'root-changelog.xml'),
       DELTA_DATABASE,
     );
     if (again !== 0) fail('повторный накат после отката значения не прошёл');
@@ -228,8 +274,8 @@ async function main(): Promise<void> {
       await mkdir(dirname(target), { recursive: true });
       await writeFile(target, deltaFiles.get(path) ?? '', 'utf8');
     }
-    await cp(join(changedProjectDir, 'apply-data', 'opensearch'), join(CUMULATIVE_DIR, 'opensearch'), { recursive: true });
-    await cp(join(changedProjectDir, 'apply-data', 'opensearch-mapping'), join(CUMULATIVE_DIR, 'opensearch-mapping'), { recursive: true });
+    await cp(join(CHANGED_DIR, 'apply-data', 'opensearch'), join(CUMULATIVE_DIR, 'opensearch'), { recursive: true });
+    await cp(join(CHANGED_DIR, 'apply-data', 'opensearch-mapping'), join(CUMULATIVE_DIR, 'opensearch-mapping'), { recursive: true });
     await writeRootChangelog(CUMULATIVE_DIR);
 
     await dropIndicesWithPrefix(INDEX_PREFIX);
@@ -242,7 +288,7 @@ async function main(): Promise<void> {
       ['postgresql', { database: DELTA_DATABASE }],
       ['opensearch', { indexPrefix: INDEX_PREFIX }],
     ] as const) {
-      const code = await runDbVerifyTool(changedProjectDir, target, options);
+      const code = await runDbVerifyTool(CHANGED_DIR, target, options);
       if (code !== 0) fail(`Сверка 3 (${target}) на пустой цели дала код ${code}`);
     }
   } finally {
@@ -250,8 +296,11 @@ async function main(): Promise<void> {
     await dropIndices(cumulativeIndices);
   }
 
+  await rm(PREP_DIR, { recursive: true, force: true });
+
   console.log(
-    'Проверка «рабочая» пройдена: миграция и схемы применены, откат удалил созданное, ' +
+    'Проверка «рабочая» пройдена: учебная модель без forge.yaml выведена и сверена с эталоном, ' +
+      'миграция и схемы применены, откат удалил созданное, ' +
       'накат повторён, повторный вывод совпал с точностью до отметки, созданное удалено. ' +
       'Дополнения: применены к цели базовой Версии модели и к пустой цели, Сверка 3 — код 0 ' +
       'по обеим целям в обоих случаях, откат дополнений оставил значение перечисления, ' +

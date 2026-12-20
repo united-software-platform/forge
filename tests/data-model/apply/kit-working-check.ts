@@ -1,4 +1,5 @@
-// Доказательство «рабочая» комплекта Данных наката: комплект из учебного
+// Доказательство «рабочая» комплекта Данных наката: учебная модель строится
+// без forge.yaml — конфигурация целей упразднена; комплект из учебного
 // проекта копируется во временный каталог вне forge, его apply.sh накатывает
 // на пустую базу forge_verification_kit и индексы с префиксом
 // forge_verification_kit_; один индекс комплекта создаётся заранее — как
@@ -18,13 +19,19 @@ import { chmod, cp, mkdtemp, readdir, readFile, rename, rm } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import pg from 'pg';
-import { requireSecrets, runOutputTool, trainingProjectDir } from '../../support/apply-training-project.ts';
+import { copyProjectWithoutConfig, requireSecrets, runOutputTool } from '../../support/apply-training-project.ts';
 
 const forgeRoot = resolve(import.meta.dirname, '../../..');
 const DATABASE_NAME = 'forge_verification_kit';
 const INDEX_PREFIX = 'forge_verification_kit_';
 /** Маркер имён Index JSON копии без префикса: голые имена учебной модели в общем OpenSearch не создаются. */
 const NOPREFIX_MARKER = 'forge_working_check_noprefix_';
+
+/** Учебные модели без forge.yaml — доказательство строит их без файла
+ *  конфигурации целей. */
+const PREP_DIR = join(forgeRoot, '.tmp/kit-working-check');
+const PROJECT_DIR = join(PREP_DIR, 'project');
+const CHANGED_DIR = join(PREP_DIR, 'project-changed');
 
 function fail(message: string): never {
   console.error(message);
@@ -157,13 +164,15 @@ async function kitChangesetCount(kitDir: string): Promise<number> {
 
 async function main(): Promise<void> {
   requireSecrets();
+  await copyProjectWithoutConfig(PROJECT_DIR, join(forgeRoot, 'tests/support/project'));
+  await copyProjectWithoutConfig(CHANGED_DIR, join(forgeRoot, 'tests/support/project-changed'));
 
   // 1. Свежие Данные наката учебного проекта и комплект из них.
-  await runOutputTool(trainingProjectDir);
+  await runOutputTool(PROJECT_DIR);
   const exported = await mkdtemp(join(tmpdir(), 'forge-kit-export-'));
   const exportRun = await run(
     process.execPath,
-    ['src/data-model/apply/cli.ts', trainingProjectDir, 'export', '--dest', exported],
+    ['src/data-model/apply/cli.ts', PROJECT_DIR, 'export', '--dest', exported],
     forgeRoot,
     process.env,
   );
@@ -249,7 +258,7 @@ async function main(): Promise<void> {
   const verify = async (targetArgs: readonly string[], title: string): Promise<void> => {
     const result = await run(
       process.execPath,
-      ['src/data-model/verification/cli.ts', trainingProjectDir, ...targetArgs],
+      ['src/data-model/verification/cli.ts', PROJECT_DIR, ...targetArgs],
       forgeRoot,
       { ...process.env, NODE_TLS_REJECT_UNAUTHORIZED: '0' },
     );
@@ -354,8 +363,7 @@ async function main(): Promise<void> {
   // 12. Комплект с дополнениями: вывод изменённого черновика с базовым
   // комплектом (копия комплекта Версии 1), накопительный комплект — на цели
   // предыдущей Версии модели и на чистые цели.
-  const changedProjectDir = join(forgeRoot, 'tests/support/project-changed');
-  await run(process.execPath, ['src/data-model/apply/cli.ts', changedProjectDir, '--base-kit', exported], forgeRoot, {
+  await run(process.execPath, ['src/data-model/apply/cli.ts', CHANGED_DIR, '--base-kit', exported], forgeRoot, {
     ...process.env,
   }).then((result) => {
     if (result.code !== 0) {
@@ -365,7 +373,7 @@ async function main(): Promise<void> {
   const deltaExported = await mkdtemp(join(tmpdir(), 'forge-kit-delta-'));
   const deltaExportRun = await run(
     process.execPath,
-    ['src/data-model/apply/cli.ts', changedProjectDir, 'export', '--dest', deltaExported, '--base-kit', exported],
+    ['src/data-model/apply/cli.ts', CHANGED_DIR, 'export', '--dest', deltaExported, '--base-kit', exported],
     forgeRoot,
     process.env,
   );
@@ -466,7 +474,7 @@ async function main(): Promise<void> {
   ] as const) {
     const result = await run(
       process.execPath,
-      ['src/data-model/verification/cli.ts', changedProjectDir, ...targetArgs],
+      ['src/data-model/verification/cli.ts', CHANGED_DIR, ...targetArgs],
       forgeRoot,
       { ...process.env, NODE_TLS_REJECT_UNAUTHORIZED: '0' },
     );
@@ -498,7 +506,7 @@ async function main(): Promise<void> {
   ] as const) {
     const result = await run(
       process.execPath,
-      ['src/data-model/verification/cli.ts', changedProjectDir, ...targetArgs],
+      ['src/data-model/verification/cli.ts', CHANGED_DIR, ...targetArgs],
       forgeRoot,
       { ...process.env, NODE_TLS_REJECT_UNAUTHORIZED: '0' },
     );
@@ -527,6 +535,7 @@ async function main(): Promise<void> {
   await rm(exported, { recursive: true, force: true });
   await rm(deltaConsumerDir, { recursive: true, force: true });
   await rm(deltaExported, { recursive: true, force: true });
+  await rm(PREP_DIR, { recursive: true, force: true });
 
   console.log(
     `Проверка «рабочая» комплекта пройдена: apply.sh накатил ${changesetCount} changeset и ${indexNames.length} индексов из копии вне forge, заранее существовавший индекс пропущен с прежним идентификатором, повторный запуск — код 0 без новых строк databasechangelog, накат без префикса создал и убрал индексы, неверные учётные данные — код 1 с пояснением о пустых целях, Сверка 3 по обеим целям — код 0, пароль аргументом отклонён, созданное удалено. Упаковка комплектов двух моделей равна байт-в-байт, происхождение называет манифест, не инструкция. Комплект с дополнениями (${deltaFileCount} файлов) накатился на цели предыдущей Версии модели — строка данных на месте, прежние индексы не пересозданы, mapping получил новое поле — и на чистые цели, повторный запуск — код 0.`,

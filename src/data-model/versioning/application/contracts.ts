@@ -1,38 +1,31 @@
 // Контракты Приложения операции «Версионирование»: чтение хранилища —
-// последняя Версия модели и файлы Версии модели по манифесту [CQRS-003],
-// рабочие каталоги запуска, источник файлов каталога, сборка данных
-// комплекта — из публичного входа «Наката» — чтение упаковки комплекта
-// и подготовка бакета. Реализации портов живут в Инфраструктуре
-// [CLAR-010..012].
+// действующий манифест в корне адреса модели и файлы Версии модели
+// по областям с проверкой сумм [CQRS-003], рабочие каталоги запуска,
+// источник файлов каталога, сборка данных комплекта — из публичного входа
+// «Наката» — чтение упаковки комплекта и подготовка бакета. Реализации
+// портов живут в Инфраструктуре [CLAR-010..012].
 
-import type { StoredFile } from '../domain/versioning.ts';
+import type { PublishedVersion, StoredFile } from '../domain/versioning.ts';
 import type { AssembleKitDataOutput, KitPackaging, KitPackagingDescription } from '../../apply/index.ts';
 
-/** Последняя Версия модели: номер и контрольная сумма манифеста версии. */
-export interface LatestVersion {
-  readonly version: number;
-  readonly manifestSha256: string;
-}
-
-/** Порт чтения хранилища: model/latest.json и файлы Версии модели
- *  по манифесту раскладки 3 — каждый файл читается по ключу манифеста
- *  от корня бакета, с проверкой контрольных сумм каждого файла. null —
- *  Версии модели нет. Прежние раскладки читает только мост Рабочего
- *  процесса. */
+/** Порт чтения хранилища: действующий манифест — models/<проект>/<модель>/
+ *  manifest.json — и файлы Версии модели по областям с проверкой сумм;
+ *  null — манифеста нет, модель не опубликована. Прежние раскладки
+ *  не читаются. */
 export interface VersioningReader {
-  latestVersion(project: string, model: string): Promise<LatestVersion | null>;
-  readVersionFiles(project: string, model: string, version: number, area: 'model' | 'kit'): Promise<readonly StoredFile[] | null>;
+  readManifest(project: string, model: string): Promise<PublishedVersion | null>;
+  readAreaFiles(project: string, model: string, area: 'model' | 'kit'): Promise<readonly StoredFile[] | null>;
 }
 
 /** Запись рабочего каталога .forge-work.json: проект, модель, идентификатор
- *  Изменения модели, базовая и опубликованная Версии модели. */
+ *  Изменения модели и суммы манифеста — базовой Версии модели при открытии
+ *  и публикации этого Изменения модели. */
 export interface WorkingCopyRecord {
   readonly project: string;
   readonly model: string;
   readonly changeId: string;
-  readonly baseVersion?: number;
-  readonly publishedVersion?: number;
-  readonly publishedSha256?: string;
+  readonly baseManifestSha256?: string;
+  readonly publishedManifestSha256?: string;
 }
 
 /** Порт рабочих каталогов запуска: создание в .tmp/model-work/, запись
@@ -42,10 +35,10 @@ export interface WorkingCopies {
     readonly project: string;
     readonly model: string;
     readonly changeId: string;
-    readonly baseVersion?: number;
+    readonly baseManifestSha256?: string;
   }): Promise<{ readonly workDir: string }>;
   record(workDir: string): Promise<WorkingCopyRecord | null>;
-  markPublished(workDir: string, version: number, manifestSha256: string): Promise<void>;
+  markPublished(workDir: string, manifestSha256: string): Promise<void>;
   writeFiles(workDir: string, files: readonly StoredFile[]): Promise<void>;
   remove(workDir: string): Promise<void>;
 }

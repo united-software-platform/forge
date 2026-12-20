@@ -14,7 +14,6 @@ import { VerifyModelUseCase } from './application/verify-model-use-case.ts';
 import { CheckApplyDataUseCase } from './application/check-apply-data.ts';
 import { EnvironmentError } from '../shared/index.ts';
 import { createModelReader } from '../index.ts';
-import { createConfigReader } from '../index.ts';
 import { VerificationDatabaseName, VerificationIndexPrefix } from '../apply/index.ts';
 import { ModelDraftImageBuilder } from './infrastructure/draft-image-builder.ts';
 import { readBaseKitIndices } from '../apply/index.ts';
@@ -177,7 +176,6 @@ const input: VerificationInput = {
 
 const useCase = new VerifyModelUseCase({
   modelReader: createModelReader(projectDir),
-  configReader: createConfigReader(projectDir),
   draftImageBuilder: new ModelDraftImageBuilder(),
   targetSchemaReader:
     target === 'postgresql'

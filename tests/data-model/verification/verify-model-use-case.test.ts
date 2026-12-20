@@ -1,6 +1,9 @@
-// Задача 3.2: сценарий на подменных портах — нарушения модели и конфигурации
-// возвращаются, не обращаясь к читателю цели; пустой черновик сверяется;
-// ошибка читателя выходит как EnvironmentError.
+// Задача 2.1: сценарий на подменных портах — нарушения модели возвращаются,
+// не обращаясь к читателю цели; пустой черновик сверяется; ошибка читателя
+// выходит как EnvironmentError. Конфигурации целей нет: схема public —
+// константа, префикс индексов — аргумент с пустым умолчанию, forge.yaml
+// не читается (сценарии «Префикс из конфигурации», «Аргумент важнее
+// конфигурации», «Лишняя таблица»).
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -14,8 +17,6 @@ import type {
   VerificationTarget,
 } from '../../../src/data-model/verification/application/contracts.ts';
 import type {
-  ConfigReadResult,
-  ConfigReader,
   ModelReadResult,
   ModelReader,
 } from '../../../src/data-model/index.ts';
@@ -33,28 +34,6 @@ const INPUT: VerificationInput = {
   password: 'secret',
   database: 'check',
 };
-
-function cleanSource(): ModelSource {
-  return {
-    files: [
-      {
-        name: 'case/model.proto',
-        package: 'case',
-        messages: [
-          { name: 'DocId', fullName: 'case.DocId', line: 1, fields: [{ name: 'value', number: 1, label: 'LABEL_OPTIONAL', type: 'TYPE_STRING', inOneof: false, line: 1 }] },
-          {
-            name: 'Doc', fullName: 'case.Doc', line: 3,
-            fields: [
-              { name: 'id', number: 1, label: 'LABEL_OPTIONAL', type: 'TYPE_MESSAGE', typeName: '.case.DocId', inOneof: false, line: 4 },
-              { name: 'title', number: 2, label: 'LABEL_OPTIONAL', type: 'TYPE_STRING', inOneof: false, line: 5 },
-            ],
-          },
-        ],
-        enums: [],
-      },
-    ],
-  };
-}
 
 function violatingSource(): ModelSource {
   return {
@@ -81,15 +60,6 @@ function violatingSource(): ModelSource {
 function modelReader(result: ModelReadResult): ModelReader {
   return { read: async () => result };
 }
-
-function configReader(result: ConfigReadResult): ConfigReader {
-  return { read: async () => result };
-}
-
-const bothTargetsConfig = configReader({
-  config: { postgresql: { schema: 'public' }, opensearch: { indexPrefix: '' } },
-  violations: [],
-});
 
 function emptyImage(): TargetImage {
   return { entities: [], enumTypes: [] };
@@ -135,7 +105,6 @@ test('нарушения модели возвращаются, читатель
   const writer = recordingWriter();
   const useCase = new VerifyModelUseCase({
     modelReader: modelReader({ kind: 'module', source: violatingSource() }),
-    configReader: bothTargetsConfig,
     draftImageBuilder: stubBuilder(),
     targetSchemaReader: reader,
     reportWriter: writer,
@@ -148,45 +117,11 @@ test('нарушения модели возвращаются, читатель
   assert.equal(writer.reports.length, 0, 'отчёт не выводился');
 });
 
-test('нарушения конфигурации возвращаются, читатель цели не вызывается', async () => {
-  const reader = countingReader(emptyImage());
-  const useCase = new VerifyModelUseCase({
-    modelReader: modelReader({ kind: 'module', source: cleanSource() }),
-    configReader: configReader({
-      violations: [{ file: 'forge.yaml', line: 3, message: 'неизвестный ключ конфигурации: extraneous (допустим только targets)' }],
-    }),
-    draftImageBuilder: stubBuilder(),
-    targetSchemaReader: reader,
-    reportWriter: recordingWriter(),
-  });
-
-  const output = await useCase.execute(INPUT);
-  assert.equal(output.status, 'violations');
-  assert.equal(reader.reads.length, 0, 'читатель цели не вызван');
-});
-
-test('цель без записи в конфигурации — нарушение с кодом 2', async () => {
-  const reader = countingReader(emptyImage());
-  const useCase = new VerifyModelUseCase({
-    modelReader: modelReader({ kind: 'module', source: cleanSource() }),
-    configReader: configReader({ config: { postgresql: { schema: 'public' } }, violations: [] }),
-    draftImageBuilder: stubBuilder(),
-    targetSchemaReader: reader,
-    reportWriter: recordingWriter(),
-  });
-
-  const output = await useCase.execute({ ...INPUT, target: 'opensearch' });
-  assert.equal(output.status, 'violations');
-  assert.match(output.violations[0].message, /opensearch не настроена/);
-  assert.equal(reader.reads.length, 0);
-});
-
 test('пустой черновик даёт пустой ожидаемый образ и сверяется', async () => {
   const reader = countingReader(emptyImage());
   const writer = recordingWriter();
   const useCase = new VerifyModelUseCase({
     modelReader: modelReader({ kind: 'empty' }),
-    configReader: bothTargetsConfig,
     draftImageBuilder: stubBuilder(),
     targetSchemaReader: reader,
     reportWriter: writer,
@@ -198,14 +133,13 @@ test('пустой черновик даёт пустой ожидаемый о�
   assert.deepEqual(writer.reports, [{ target: 'postgresql', differences: [] }]);
 });
 
-test('пустой черновик против непустой базы — расхождения', async () => {
+test('Лишняя таблица: пустой черновик против непустой базы — расхождения', async () => {
   const image: TargetImage = {
-    entities: [{ name: 'customer', attributes: [] }],
+    entities: [{ name: 'audit_log', attributes: [] }],
     enumTypes: [],
   };
   const useCase = new VerifyModelUseCase({
     modelReader: modelReader({ kind: 'empty' }),
-    configReader: bothTargetsConfig,
     draftImageBuilder: stubBuilder(),
     targetSchemaReader: countingReader(image),
     reportWriter: recordingWriter(),
@@ -215,15 +149,14 @@ test('пустой черновик против непустой базы — �
   assert.equal(output.status, 'differences');
   assert.deepEqual(
     output.differences.map((d) => [d.kind, d.object]),
-    [['entityExtra', 'customer']],
+    [['entityExtra', 'audit_log']],
   );
 });
 
-test('подключение собирается из входа и конфигурации', async () => {
+test('подключение собирается из входа: схема public, префикс пуст по умолчанию', async () => {
   const reader = countingReader(emptyImage());
   const useCase = new VerifyModelUseCase({
     modelReader: modelReader({ kind: 'empty' }),
-    configReader: bothTargetsConfig,
     draftImageBuilder: stubBuilder(),
     targetSchemaReader: reader,
     reportWriter: recordingWriter(),
@@ -251,14 +184,27 @@ test('подключение собирается из входа и конфи�
   });
 });
 
-test('аргумент префикса важнее конфигурации', async () => {
+test('Префикс из конфигурации: forge.yaml не читается, индексы без префикса', async () => {
   const reader = countingReader(emptyImage());
   const useCase = new VerifyModelUseCase({
     modelReader: modelReader({ kind: 'empty' }),
-    configReader: configReader({
-      config: { opensearch: { indexPrefix: 'forge_' } },
-      violations: [],
-    }),
+    draftImageBuilder: stubBuilder(),
+    targetSchemaReader: reader,
+    reportWriter: recordingWriter(),
+  });
+
+  // Аргумент не задан — умолчание пустое; конфигурации целей у сценария нет.
+  await useCase.execute({ ...INPUT, target: 'opensearch', indexPrefix: undefined });
+  assert.deepEqual(
+    (reader.reads[0] as { indexPrefix: string }).indexPrefix,
+    '',
+  );
+});
+
+test('Аргумент важнее конфигурации: префикс берётся из аргумента', async () => {
+  const reader = countingReader(emptyImage());
+  const useCase = new VerifyModelUseCase({
+    modelReader: modelReader({ kind: 'empty' }),
     draftImageBuilder: stubBuilder(),
     targetSchemaReader: reader,
     reportWriter: recordingWriter(),
@@ -274,7 +220,6 @@ test('аргумент префикса важнее конфигурации', 
 test('ошибка читателя выходит как EnvironmentError', async () => {
   const useCase = new VerifyModelUseCase({
     modelReader: modelReader({ kind: 'empty' }),
-    configReader: bothTargetsConfig,
     draftImageBuilder: stubBuilder(),
     targetSchemaReader: failingReader(new Error('connect ECONNREFUSED')),
     reportWriter: recordingWriter(),

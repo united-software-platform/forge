@@ -20,6 +20,20 @@ test('поиск по имени: свой — найден, чужой — unde
   assert.equal(toolDefinitions.find('create_work_order'), undefined);
 });
 
+test('описания модуля и Версионирования — без файла конфигурации целей и без номера Версии модели', () => {
+  // Задача 6.1 изменения s3-layout-4: конфигурация целей упразднена, Версия
+  // модели отождествляется суммой манифеста — описания зовут сумму, не номер.
+  for (const name of ['model_init', 'read_draft', 'model_versioning_open', 'model_versioning_publish']) {
+    const definition = toolDefinitions.find(name);
+    assert.notEqual(definition, undefined, name);
+    const text = `${definition?.title} ${definition?.description}`;
+    assert.equal(/forge\.yaml|конфигураци/i.test(text), false, `${name}: ${text}`);
+    assert.equal(/\bномер/.test(text), false, `${name}: ${text}`);
+  }
+  assert.match(toolDefinitions.find('model_versioning_open')?.description ?? '', /сумму манифеста базовой Версии модели/);
+  assert.match(toolDefinitions.find('model_versioning_publish')?.description ?? '', /сумму манифеста/);
+});
+
 function parse(name: string, args: unknown): ToolCall {
   const definition = toolDefinitions.find(name);
   if (definition === undefined) {

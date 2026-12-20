@@ -1,11 +1,13 @@
 // Задача 4.6: команда без служб — цель не задана, --password, секрет не задан,
 // нарушения черновика со строкой в stderr, недоступная база данных.
 // Задача 5.4: подкоманда check-apply-data — те же правила аргументов Наката.
+// Задача 2.1: оставшийся forge.yaml не читается — на код возврата не влияет,
+// отказ приходит от подключения, не от конфигурации.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp } from 'node:fs/promises';
+import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -134,4 +136,60 @@ test('check-apply-data без Данных наката — код 2 с подс
   });
   assert.equal(result.code, 2);
   assert.match(result.stderr, /Нет данных наката/);
+});
+
+/** Копия учебного проекта с forge.yaml заданного содержимого. */
+async function projectWithForgeYaml(content: string): Promise<string> {
+  const project = await mkdtemp(join(tmpdir(), 'forge-verify-yaml-'));
+  await cp(projectDir, project, {
+    recursive: true,
+    filter: (source) => !source.endsWith('/apply-data'),
+  });
+  await writeFile(join(project, 'forge.yaml'), content, 'utf8');
+  return project;
+}
+
+/** Прогон цели opensearch без службы: отказ приходит от подключения —
+ *  forge.yaml на путь до него и на код возврата не влияет. */
+async function runOpensearchWithoutService(project: string, extraArgs: readonly string[] = []): Promise<RunResult> {
+  return runCli(
+    [project, '--target', 'opensearch', '--port', '1', ...extraArgs],
+    { ...process.env, OPENSEARCH_ADMIN_PASSWORD: 'dummy' },
+  );
+}
+
+test('Префикс из конфигурации: forge.yaml не читается, индексы без префикса', async () => {
+  const project = await projectWithForgeYaml('targets:\n  opensearch:\n    index_prefix: forge_\n');
+  try {
+    const result = await runOpensearchWithoutService(project);
+    assert.equal(result.code, 2);
+    assert.doesNotMatch(result.stderr, /forge\.yaml/, 'файл конфигурации не назван');
+    assert.match(result.stderr, /не удалось прочитать схему БД цели opensearch/);
+  } finally {
+    await rm(project, { recursive: true, force: true });
+  }
+});
+
+test('Аргумент важнее конфигурации: --index-prefix принят, файл не читается', async () => {
+  const project = await projectWithForgeYaml('targets:\n  opensearch:\n    index_prefix: forge_\n');
+  try {
+    const result = await runOpensearchWithoutService(project, ['--index-prefix', 'check_']);
+    assert.equal(result.code, 2);
+    assert.doesNotMatch(result.stderr, /forge\.yaml/, 'файл конфигурации не назван');
+    assert.match(result.stderr, /не удалось прочитать схему БД цели opensearch/);
+  } finally {
+    await rm(project, { recursive: true, force: true });
+  }
+});
+
+test('Конфигурация недействительна: на код возврата не влияет', async () => {
+  const project = await projectWithForgeYaml('targets:\n  extraneous: {}\n');
+  try {
+    const result = await runOpensearchWithoutService(project);
+    assert.equal(result.code, 2);
+    assert.doesNotMatch(result.stderr, /forge\.yaml/, 'файл конфигурации не назван');
+    assert.match(result.stderr, /не удалось прочитать схему БД цели opensearch/);
+  } finally {
+    await rm(project, { recursive: true, force: true });
+  }
 });

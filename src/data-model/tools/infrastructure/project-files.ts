@@ -1,8 +1,9 @@
-// Чтение материала проекта: buf.yaml, forge.yaml, vendor/** и proto/** —
-// черновик, модуль модели целиком; apply-data/** — Данные наката. Пути —
-// относительно каталога проекта, у каждого файла размер, контрольная сумма
-// SHA-256 и содержимое. Материала нет — пустой перечень, не отказ:
-// «выводить нечего» — результат, по которому процесс ветвится.
+// Чтение материала проекта: buf.yaml, vendor/** и proto/** — черновик,
+// модуль модели целиком; apply-data/** — Данные наката. Файл конфигурации
+// целей больше не существует и не читается. Пути — относительно каталога
+// проекта, у каждого файла размер, контрольная сумма SHA-256 и содержимое.
+// Материала нет — пустой перечень, не отказ: «выводить нечего» — результат,
+// по которому процесс ветвится.
 
 import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
@@ -10,7 +11,7 @@ import { join, relative, resolve } from 'node:path';
 import type { ProjectFile, ProjectFiles } from '../application/contracts.ts';
 
 /** Файлы модуля модели в корне каталога проекта. */
-const MODULE_ROOT_FILES = ['buf.yaml', 'forge.yaml'] as const;
+const MODULE_ROOT_FILES = ['buf.yaml'] as const;
 
 export interface ProjectFilesOptions {
   /** Корень forge: каталог проекта задаётся относительно него. */

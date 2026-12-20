@@ -1,7 +1,7 @@
-// Задача 3.2 и 2.2: рабочие каталоги запуска — создание с записью
-// .forge-work.json (проект, модель, идентификатор), скачивание файлов
+// Задача 4.2: рабочие каталоги запуска — создание с записью .forge-work.json
+// (проект, модель, идентификатор, суммы манифеста), скачивание файлов
 // базовой версии в корень, отметка публикации, удаление; каталог
-// игнорируется git.
+// игнорируется git; модуль модели — без forge.yaml.
 
 const PROJECT = 'experience';
 
@@ -21,24 +21,23 @@ async function makeRoot(): Promise<{ readonly forgeRoot: string; readonly cleanu
   return { forgeRoot: dir, cleanup: () => import('node:fs/promises').then((fs) => fs.rm(dir, { recursive: true, force: true })) };
 }
 
-test('создание: запись рабочего каталога и путь относительно корня', async () => {
+test('создание: запись рабочего каталога называет суммы манифеста', async () => {
   const { forgeRoot, cleanup } = await makeRoot();
   try {
     const copies = new DirectoryWorkingCopies({ forgeRoot });
-    const { workDir } = await copies.create({ project: PROJECT, model: 'kwork', changeId: 'c-1', baseVersion: 3 });
+    const { workDir } = await copies.create({ project: PROJECT, model: 'kwork', changeId: 'c-1', baseManifestSha256: 'b'.repeat(64) });
 
     assert.equal(workDir, '.tmp/model-work/c-1');
     const record = await copies.record(workDir);
-    assert.deepEqual(record, { project: PROJECT, model: 'kwork', changeId: 'c-1', baseVersion: 3 });
+    assert.deepEqual(record, { project: PROJECT, model: 'kwork', changeId: 'c-1', baseManifestSha256: 'b'.repeat(64) });
 
-    await copies.markPublished(workDir, 4, 'a'.repeat(64));
+    await copies.markPublished(workDir, 'a'.repeat(64));
     assert.deepEqual(await copies.record(workDir), {
       project: PROJECT,
       model: 'kwork',
       changeId: 'c-1',
-      baseVersion: 3,
-      publishedVersion: 4,
-      publishedSha256: 'a'.repeat(64),
+      baseManifestSha256: 'b'.repeat(64),
+      publishedManifestSha256: 'a'.repeat(64),
     });
   } finally {
     await cleanup();
@@ -106,9 +105,11 @@ test('источник файлов: модуль модели и apply-data с 
     ]);
 
     const moduleFiles = await source.moduleModelFiles(workDir);
+    // Модуль модели без forge.yaml: файл не входит в модуль, лежит ли он
+    // в каталоге.
     assert.deepEqual(
       moduleFiles.map((file) => file.path),
-      ['buf.yaml', 'forge.yaml', 'proto/kwork/model.proto', 'vendor/google/type/date.proto'],
+      ['buf.yaml', 'proto/kwork/model.proto', 'vendor/google/type/date.proto'],
     );
 
     const applyData = await source.applyDataFiles(workDir);

@@ -1,17 +1,14 @@
 // Сценарий использования «Сверка Модели из базы данных с черновиком» — одно
-// действие execute [CLAR-008]. Порядок шагов по D5: модель, её нарушения,
-// конфигурация, её нарушения, ожидаемый образ, чтение базы данных, правило,
-// отчёт [CLAR-012..013]. До базы данных дело доходит только с исправным
-// черновиком и конфигурацией.
+// действие execute [CLAR-008]. Порядок шагов: модель, её нарушения, ожидаемый
+// образ, чтение базы данных, правило, отчёт [CLAR-012..013]. Координаты цели —
+// аргументы команды: схема postgresql — константа public, префикс индексов —
+// аргумент с пустым умолчанию; конфигурации целей нет, найденный forge.yaml
+// не читается. До базы данных дело доходит только с исправным черновиком.
 
 import { buildModel } from '../../index.ts';
 import type { DomainModel } from '../../index.ts';
 import type { Violation } from '../../index.ts';
-import type {
-  ConfigReader,
-  ModelReader,
-  TargetConfiguration,
-} from '../../index.ts';
+import type { ModelReader } from '../../index.ts';
 import { EnvironmentError } from '../../shared/index.ts';
 import { verify } from '../domain/verify.ts';
 import type { TargetImage } from '../domain/image.ts';
@@ -26,7 +23,6 @@ import type {
 
 export interface VerifyModelDeps {
   readonly modelReader: ModelReader;
-  readonly configReader: ConfigReader;
   readonly draftImageBuilder: DraftImageBuilder;
   readonly targetSchemaReader: TargetSchemaReader;
   readonly reportWriter: ReportWriter;
@@ -51,15 +47,7 @@ export class VerifyModelUseCase {
       return { status: 'violations', violations: modelViolations };
     }
 
-    const { config, violations: configViolations } = await this.deps.configReader.read();
-    if (configViolations.length > 0) {
-      return { status: 'violations', violations: configViolations };
-    }
-
-    const connection = connectionOf(input, config);
-    if ('violation' in connection) {
-      return { status: 'violations', violations: [connection.violation] };
-    }
+    const connection = connectionOf(input);
 
     const expected = this.deps.draftImageBuilder.build(model, input.target);
     const actual = await this.readTarget(connection);
@@ -85,22 +73,10 @@ export class VerifyModelUseCase {
   }
 }
 
-/** Собирает подключение цели; цель без записи в конфигурации — нарушение. */
-function connectionOf(
-  input: VerificationInput,
-  config: TargetConfiguration | undefined,
-): TargetConnection | { readonly violation: Violation } {
+/** Собирает подключение цели: схема postgresql — константа public, префикс
+ *  индексов — аргумент команды с пустым умолчанию. */
+function connectionOf(input: VerificationInput): TargetConnection {
   if (input.target === 'postgresql') {
-    const schema = config?.postgresql?.schema;
-    if (schema === undefined) {
-      return {
-        violation: {
-          file: 'forge.yaml',
-          line: 0,
-          message: 'цель postgresql не настроена в конфигурации целей (targets.postgresql)',
-        },
-      };
-    }
     return {
       kind: 'postgresql',
       host: input.host,
@@ -108,18 +84,7 @@ function connectionOf(
       user: input.user,
       password: input.password,
       database: input.database ?? '',
-      schema,
-    };
-  }
-
-  const indexPrefix = input.indexPrefix ?? config?.opensearch?.indexPrefix;
-  if (indexPrefix === undefined) {
-    return {
-      violation: {
-        file: 'forge.yaml',
-        line: 0,
-        message: 'цель opensearch не настроена в конфигурации целей (targets.opensearch)',
-      },
+      schema: 'public',
     };
   }
   return {
@@ -128,6 +93,6 @@ function connectionOf(
     port: input.port,
     user: input.user,
     password: input.password,
-    indexPrefix,
+    indexPrefix: input.indexPrefix ?? '',
   };
 }

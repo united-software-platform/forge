@@ -19,7 +19,6 @@ import { PingVerificationDatabaseUseCase } from './application/ping-verification
 import { PrepareVerificationDatabaseUseCase } from './application/prepare-verification-database.ts';
 import { EnvironmentError } from '../shared/index.ts';
 import { createModelReader } from '../index.ts';
-import { createConfigReader } from '../index.ts';
 import { VerificationDatabaseName, VerificationIndexPrefix } from './index.ts';
 import type { VerificationRunOutput } from './index.ts';
 import { readServiceEnvironment } from './infrastructure/verification-database/environment.ts';
@@ -265,7 +264,6 @@ try {
     const baseKitDir = option('base-kit');
     const useCase = new ApplyDataOutputUseCase({
       modelReader: createModelReader(resultDir),
-      configReader: createConfigReader(resultDir),
       resultWriter: new DirectoryResultWriter(resultDir),
       clock: new SystemClock(),
       ...(baseKitDir === undefined ? {} : { baseKitSource: new DirectoryBaseKitSource(resolve(forgeRoot, baseKitDir)) }),

@@ -147,6 +147,16 @@ test('в тексте процесса нет запрещённых обращ�
   assert.deepEqual(findForbidden(workflowText), []);
 });
 
+test('открытие и публикация — раскладка 4: сумма манифеста из ответа открытия, строковая версия в ссылке, без номера Версии модели', () => {
+  // Задача 7.1 изменения s3-layout-4: номеров Версии модели и файла
+  // конфигурации целей в контракте процесса нет.
+  assert.equal(workflowText.includes('baseManifestSha256'), true, 'открытие читает сумму манифеста базовой Версии модели');
+  assert.match(workflowText, /interface VersionReference \{[^}]*version: string;/, 'версия в ссылке — строка');
+  for (const former of [/\bbaseVersion\b/, /\bpublishedVersion\b/, /forge\.yaml/, /манифестом версии/]) {
+    assert.equal(former.test(workflowText), false, String(former));
+  }
+});
+
 test('мост — файл рядом со сценарием', () => {
   const match = workflowText.match(/\.zcode\/workflows\/([A-Za-z0-9._-]+\.mjs)/);
   assert.notEqual(match, null, 'путь .zcode/workflows/<имя>.mjs не найден в тексте сценария');

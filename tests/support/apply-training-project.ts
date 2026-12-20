@@ -8,14 +8,25 @@
 // вывода и формирования.
 
 import { spawn } from 'node:child_process';
-import { readFile, readdir } from 'node:fs/promises';
-import { join, relative, resolve } from 'node:path';
+import { cp, mkdir, readFile, readdir, rm } from 'node:fs/promises';
+import { dirname, join, relative, resolve } from 'node:path';
 import pg from 'pg';
 
 const forgeRoot = resolve(import.meta.dirname, '../..');
 
 /** Учебный проект решения о Выводе данных наката — каталог по умолчанию. */
 export const trainingProjectDir = join(forgeRoot, 'tests/support/project');
+
+/** Копия учебного проекта без forge.yaml и без прежнего вывода: конфигурация
+ *  целей упразднена, доказательства строят учебную модель без файла. */
+export async function copyProjectWithoutConfig(target: string, source: string): Promise<void> {
+  await rm(target, { recursive: true, force: true });
+  await mkdir(dirname(target), { recursive: true });
+  await cp(source, target, {
+    recursive: true,
+    filter: (path) => !path.endsWith('/forge.yaml') && !path.endsWith('/apply-data'),
+  });
+}
 
 // Служба OpenSearch окружения отвечает по HTTPS с самоподписанным сертификатом:
 // проверка — локальный тест, валидацию сертификата в её процессе отключаем.
@@ -180,7 +191,7 @@ function runLiquibase(
   });
 }
 
-/** Убеждается, что созданное накатом исчезло после отката: в схеме public нет таблиц (кроме databasechangelog*) и типов enum — схема учебных проектов forge.yaml. */
+/** Убеждается, что созданное накатом исчезло после отката: в схеме public нет таблиц (кроме databasechangelog*) и типов enum — схема public постоянна. */
 async function expectDatabaseEmpty(databaseName: string, config: PgConfig): Promise<void> {
   const client = new pg.Client({ ...config, database: databaseName });
   await client.connect();

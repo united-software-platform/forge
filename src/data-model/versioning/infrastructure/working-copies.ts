@@ -3,7 +3,7 @@
 // Изменения модели в S3 и называет проект и модель — идентичность модуля
 // для Инструмента формирования; файлы базовой Версии модели скачиваются
 // в корень каталога. Каталог вне git: .tmp/ игнорируется. Отметка публикации
-// дописывает в запись номер версии и сумму манифеста.
+// дописывает в запись сумму манифеста.
 
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join, relative, resolve } from 'node:path';
@@ -15,7 +15,7 @@ const RECORD_FILE = '.forge-work.json';
 
 export interface DirectoryWorkingCopiesOptions {
   /** Корень forge: рабочий каталог создаётся в его .tmp/model-work/,
-   *  пути файлов якорятся к нему. */
+   *  пути файлов якоряются к нему. */
   readonly forgeRoot: string;
 }
 
@@ -30,7 +30,7 @@ export class DirectoryWorkingCopies implements WorkingCopies {
     readonly project: string;
     readonly model: string;
     readonly changeId: string;
-    readonly baseVersion?: number;
+    readonly baseManifestSha256?: string;
   }): Promise<{ readonly workDir: string }> {
     const workDir = `.tmp/model-work/${input.changeId}`;
     const absolute = resolve(this.options.forgeRoot, workDir);
@@ -38,7 +38,7 @@ export class DirectoryWorkingCopies implements WorkingCopies {
       project: input.project,
       model: input.model,
       changeId: input.changeId,
-      ...(input.baseVersion === undefined ? {} : { baseVersion: input.baseVersion }),
+      ...(input.baseManifestSha256 === undefined ? {} : { baseManifestSha256: input.baseManifestSha256 }),
     };
     await mkdir(absolute, { recursive: true });
     await writeFile(join(absolute, RECORD_FILE), `${JSON.stringify(record)}\n`, 'utf8');
@@ -54,13 +54,13 @@ export class DirectoryWorkingCopies implements WorkingCopies {
     return JSON.parse(content) as WorkingCopyRecord;
   }
 
-  async markPublished(workDir: string, version: number, manifestSha256: string): Promise<void> {
+  async markPublished(workDir: string, manifestSha256: string): Promise<void> {
     const absolute = resolve(this.options.forgeRoot, workDir);
     const record = await this.record(workDir);
     if (record === null) {
       throw new Error(`в рабочем каталоге нет записи: ${workDir}`);
     }
-    const updated: WorkingCopyRecord = { ...record, publishedVersion: version, publishedSha256: manifestSha256 };
+    const updated: WorkingCopyRecord = { ...record, publishedManifestSha256: manifestSha256 };
     await writeFile(join(absolute, RECORD_FILE), `${JSON.stringify(updated)}\n`, 'utf8');
   }
 
@@ -83,11 +83,11 @@ export class DirectoryWorkingCopies implements WorkingCopies {
   }
 }
 
-/** Источник файлов каталога: модуль модели — buf.yaml, forge.yaml, деревья
- *  proto/ и vendor/; Данные наката — дерево apply-data/. Каталог — путь
- *  относительно корня forge. Правило то же, что у инструментов чтения
- *  операции «Инструмент»: отбор повторяется, вынос в корень — с третьим
- *  потребителем. */
+/** Источник файлов каталога: модуль модели — buf.yaml, деревья proto/
+ *  и vendor/ — без файла конфигурации целей; Данные наката — дерево
+ *  apply-data/. Каталог — путь относительно корня forge. Правило то же,
+ *  что у инструментов чтения операции «Инструмент»: отбор повторяется,
+ *  вынос в корень — с третьим потребителем. */
 export class DirectoryWorkingFilesSource {
   private readonly forgeRoot: string;
 
@@ -98,11 +98,9 @@ export class DirectoryWorkingFilesSource {
   async moduleModelFiles(workDir: string): Promise<readonly StoredFile[]> {
     const dir = resolve(this.forgeRoot, workDir);
     const files: StoredFile[] = [];
-    for (const name of ['buf.yaml', 'forge.yaml']) {
-      const bytes = await readFile(join(dir, name)).catch((): undefined => undefined);
-      if (bytes !== undefined) {
-        files.push({ path: name, bytes });
-      }
+    const bytes = await readFile(join(dir, 'buf.yaml')).catch((): undefined => undefined);
+    if (bytes !== undefined) {
+      files.push({ path: 'buf.yaml', bytes });
     }
     files.push(...(await walk(join(dir, 'proto'), dir)));
     files.push(...(await walk(join(dir, 'vendor'), dir)));

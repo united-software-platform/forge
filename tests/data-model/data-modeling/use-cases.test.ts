@@ -71,7 +71,7 @@ function recordingWriter(): ModelDraftWriter & {
     },
     createModule: async () => {
       createdModules.push('pkg');
-      return ['buf.yaml', 'forge.yaml', 'proto/pkg/model.proto'];
+      return ['buf.yaml', 'proto/pkg/model.proto'];
     },
     removeCreated: async (paths) => {
       removed.push([...paths]);
@@ -81,7 +81,7 @@ function recordingWriter(): ModelDraftWriter & {
 }
 
 function emptyState(): ProjectStateReader {
-  return { read: async (): Promise<ProjectState> => ({ hasBufYaml: false, hasProtoDir: false, hasForgeYaml: false }) };
+  return { read: async (): Promise<ProjectState> => ({ hasBufYaml: false, hasProtoDir: false }) };
 }
 
 /** Состояние с записью рабочего каталога: проект shop, модель orders. */
@@ -91,7 +91,6 @@ function identityState(identity?: Partial<WorkingCopyIdentity>): ProjectStateRea
     read: async (): Promise<ProjectState> => ({
       hasBufYaml: false,
       hasProtoDir: false,
-      hasForgeYaml: false,
       identity: record,
     }),
   };
@@ -188,7 +187,7 @@ test('init при существующем модуле возвращает н�
   const useCase = new InitModelUseCase({
     stateReader: {
       read: async () => ({
-        hasBufYaml: true, hasProtoDir: false, hasForgeYaml: false,
+        hasBufYaml: true, hasProtoDir: false,
         identity: { project: 'shop', model: 'orders' },
       }),
     },
@@ -274,7 +273,7 @@ test('init при непрошедшей пост-проверке удаляе�
   const output = await useCase.execute();
 
   assert.equal(output.status, 'refused');
-  assert.deepEqual(writer.removed, [['buf.yaml', 'forge.yaml', 'proto/pkg/model.proto']]);
+  assert.deepEqual(writer.removed, [['buf.yaml', 'proto/pkg/model.proto']]);
 });
 
 test('FsProjectStateReader читает идентичность из записи рабочего каталога', async () => {

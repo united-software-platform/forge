@@ -30,7 +30,6 @@ export interface WorkingCopyIdentity {
 export interface ProjectState {
   readonly hasBufYaml: boolean;
   readonly hasProtoDir: boolean;
-  readonly hasForgeYaml: boolean;
   /** Запись рабочего каталога .forge-work.json; нет или нечитаема — undefined. */
   readonly identity?: WorkingCopyIdentity;
 }

@@ -26,22 +26,13 @@ export { toSnakeCase } from './domain/naming.ts';
 export type {
   ModelReader,
   ModelReadResult,
-  TargetConfiguration,
-  ConfigReader,
-  ConfigReadResult,
 } from './application/contracts.ts';
 export { listProtoFiles, parseBufImage } from './infrastructure/buf-model-reader.ts';
 
 import { BufModelReader } from './infrastructure/buf-model-reader.ts';
-import { ForgeConfigReader } from './infrastructure/forge-config-reader.ts';
-import type { ModelReader, ConfigReader } from './application/contracts.ts';
+import type { ModelReader } from './application/contracts.ts';
 
 /** Читатель Модели данных каталога моделируемого проекта — через buf. */
 export function createModelReader(projectDir: string): ModelReader {
   return new BufModelReader(projectDir);
-}
-
-/** Читатель конфигурации целей каталога моделируемого проекта — forge.yaml. */
-export function createConfigReader(projectDir: string): ConfigReader {
-  return new ForgeConfigReader(projectDir);
 }
