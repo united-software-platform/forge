@@ -185,7 +185,10 @@ test('план add-entity: файла модели нет — создаётся
   });
 });
 
-test('план add-entity: несколько пакетов — отказ', () => {
+test('план add-entity: пакетов несколько — файл модели создаётся с пакетом записи', () => {
+  // Сценарий «Пакетов несколько»: модуль содержит пакеты других моделей
+  // проекта в пространстве имён проекта — файл модели записи создаётся,
+  // прочие пакеты не меняются.
   const source: ModelSource = {
     files: [
       {
@@ -204,17 +207,19 @@ test('план add-entity: несколько пакетов — отказ', ()
         ],
         enums: [],
       },
-      { name: 'other/pkg/other.proto', package: 'other.pkg', messages: [], enums: [] },
+      { name: 'shop/customers/v1/customers.proto', package: 'shop.customers.v1', messages: [], enums: [] },
     ],
   };
-  const refused = planAddEntity(modelOf(source), source, 'Invoice', NS);
-  assert.ok('violations' in refused);
-  assert.match(refused.violations.join('; '), /несколько пакетов/);
+  const result = planAddEntity(modelOf(source), source, 'Invoice', NS);
+  assert.deepEqual(result, {
+    plan: { kind: 'add-entity', file: 'proto/shop/orders/v1/orders.proto', createFile: true, packageName: PKG, entityName: 'Invoice' },
+  });
 });
 
-test('план add-entity: пакет вне пространства имён записи — отказ', () => {
+test('план add-entity: пакет вне пространства имён проекта — отказ', () => {
   // Сценарий «Пакет вне пространства имён»: файлы объявляют forge.experience,
-  // запись задаёт shop.orders.v1 — файл модели не создаётся, названы оба пакета.
+  // запись — проект shop — отказ называет чужой пакет и пространство имён
+  // проекта.
   const source: ModelSource = {
     files: [
       {
@@ -226,7 +231,46 @@ test('план add-entity: пакет вне пространства имён �
 
   const refused = planAddEntity(modelOf(source), source, 'Customer', NS);
   assert.ok('violations' in refused);
-  assert.match(refused.violations.join('; '), /forge\.experience.*shop\.orders\.v1/);
+  assert.match(refused.violations.join('; '), /forge\.experience вне пространства имён проекта shop/);
+});
+
+test('план add-entity: Сущность второй модели проекта — файл второй модели, user.proto не тронут', () => {
+  // Сценарий «Сущность второй модели проекта»: модуль содержит
+  // proto/experience/user/v1/user.proto, запись называет проект experience
+  // и модель achievement-case — Сущность AchievementCase записывается
+  // в файл второй модели с её пакетом.
+  const userPkg = 'experience.user.v1';
+  const source: ModelSource = {
+    files: [
+      {
+        name: 'experience/user/v1/user.proto', package: userPkg,
+        messages: [
+          {
+            name: 'UserId', fullName: `${userPkg}.UserId`, line: 3,
+            fields: [{ name: 'value', number: 1, label: 'LABEL_OPTIONAL', type: 'TYPE_STRING', inOneof: false, line: 4 }],
+          },
+          {
+            name: 'User', fullName: `${userPkg}.User`, line: 6,
+            fields: [
+              { name: 'id', number: 1, label: 'LABEL_OPTIONAL', type: 'TYPE_MESSAGE', typeName: `.${userPkg}.UserId`, inOneof: false, line: 7 },
+            ],
+          },
+        ],
+        enums: [],
+      },
+    ],
+  };
+  const ns = ModuleNamespace.from('experience', 'achievement-case');
+  const result = planAddEntity(modelOf(source), source, 'AchievementCase', ns);
+  assert.deepEqual(result, {
+    plan: {
+      kind: 'add-entity',
+      file: 'proto/experience/achievement_case/v1/achievement_case.proto',
+      createFile: true,
+      packageName: 'experience.achievement_case.v1',
+      entityName: 'AchievementCase',
+    },
+  });
 });
 
 test('план add-attribute: следующий номер и обозначения типов', () => {

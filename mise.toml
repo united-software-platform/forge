@@ -92,7 +92,7 @@ run = "npx tsc --noEmit && node --test tests/data-model/verification/ && node te
 # MINIO_ROOT_* из окружения workspace, когда FORGE_S3_* не заданы.
 
 [tasks.model-versioning]
-description = "Операция «Версионирование» — хранение Модели данных в S3: node src/data-model/versioning/cli.ts; аргументы после -- (open|save|publish|clean|import|setup), например: mise run model-versioning -- open --model kwork"
+description = "Операция «Версионирование» — хранение Модели данных в S3: node src/data-model/versioning/cli.ts; аргументы после -- (open|save|publish|clean|import|setup), например: mise run model-versioning -- open --project experience --model orders"
 run = "FORGE_S3_ACCESS_KEY=\"${FORGE_S3_ACCESS_KEY:-$MINIO_ROOT_USER}\" FORGE_S3_SECRET_KEY=\"${FORGE_S3_SECRET_KEY:-$MINIO_ROOT_PASSWORD}\" node src/data-model/versioning/cli.ts"
 
 [tasks.model-versioning-setup]
@@ -100,7 +100,7 @@ description = "Подготовить бакет S3 для Модели данн
 run = "FORGE_S3_ACCESS_KEY=\"${FORGE_S3_ACCESS_KEY:-$MINIO_ROOT_USER}\" FORGE_S3_SECRET_KEY=\"${FORGE_S3_SECRET_KEY:-$MINIO_ROOT_PASSWORD}\" node src/data-model/versioning/cli.ts setup"
 
 [tasks.model-versioning-import]
-description = "Импортировать модель рабочего дерева в S3 как первую Версию модели: mise run model-versioning-import -- --project <имя> --model <имя> --from <каталог>"
+description = "Импортировать проект рабочего дерева в S3 как первую Версию модели проекта: mise run model-versioning-import -- --project <имя> --from <каталог>"
 run = "FORGE_S3_ACCESS_KEY=\"${FORGE_S3_ACCESS_KEY:-$MINIO_ROOT_USER}\" FORGE_S3_SECRET_KEY=\"${FORGE_S3_SECRET_KEY:-$MINIO_ROOT_PASSWORD}\" node src/data-model/versioning/cli.ts import"
 
 [tasks.model-versioning-check]

@@ -36,6 +36,8 @@ export interface DomainEnum {
 export interface DomainEntity {
   /** Короткое имя: Order. */
   readonly name: string;
+  /** Полное имя с пакетом: experience.orders.Order. */
+  readonly fullName: string;
   /** Атрибуты в каноническом порядке: id первым, остальные по алфавиту имени. */
   readonly attributes: readonly DomainAttribute[];
 }

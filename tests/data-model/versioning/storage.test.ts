@@ -1,13 +1,16 @@
-// Задача 4.3 изменения s3-layout-4: хранилище по раскладке S3 на заглушке
-// клиента — зеркало черновика с удалением исчезнувших файлов; публикация:
-// новые changeset — в дерево Liquibase после чтения каждого ключа, корневой
+// Задача 2.1 изменения apply-data-per-project: хранилище по раскладке 5
+// на заглушке клиента — адрес проекта, модели — пакеты одного модуля.
+// Зеркало черновика с удалением исчезнувших файлов; публикация: новые
+// changeset — в дерево Liquibase после чтения каждого ключа, корневой
 // changelog, Index JSON и дополнения mapping — на места opensearch/v1/,
 // модуль — в model/ без папки версии с удалением исчезнувших по прежнему
-// манифесту, манифест — последним в корень адреса; model/latest.json
-// не пишется. Читатель читает манифест в корне адреса и отвергает иную
+// манифесту, манифест — последним в корень адреса проекта; модель в
+// манифесте нет, layout 5. Вторая модель проекта дописывает свой changeset
+// в то же дерево. Читатель читает манифест проекта и отвергает иную
 // раскладку. Сценарии: «Дерево целиком», «Без папок версии», «Модуль без
 // папки версии», «Файл модуля исчез», «Обновление на месте», «Новый
-// changeset дописан», «Конфликт в истории», «Прежние объекты не тронуты».
+// changeset дописан», «Конфликт в истории», «Прежние объекты не тронуты»,
+// «Вторая модель проекта», «История общая для моделей проекта».
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,6 +26,8 @@ import type { S3ObjectStore } from '../../../src/data-model/versioning/infrastru
 import type { StoredFile, VersionPackaging } from '../../../src/data-model/versioning/index.ts';
 
 const PROJECT = 'experience';
+/** Корень адреса проекта — models/experience, без уровня модели. */
+const ROOT = `models/${PROJECT}`;
 /** Заглушка клиента S3: объекты в памяти с той же семантикой путей; журнал
  *  событий — чтения и записи — проверяет порядок «до первой записи». */
 class MemoryS3 implements S3ObjectStore {
@@ -63,7 +68,6 @@ class MemoryS3 implements S3ObjectStore {
   }
 
   async deleteObject(key: string): Promise<void> {
-    this.requireBucket();
     this.objects.delete(key);
   }
 
@@ -168,18 +172,17 @@ test('Черновик записан с тегом: каждый объект �
 
   await storage.recordDraft({
     project: PROJECT,
-    model: 'kwork',
     changeId: 'c1',
     files: [stored('model/buf.yaml', 'v1'), stored('apply-data/changelogs/root-changelog.xml', '<r/>')],
   });
   assert.deepEqual(
     [...s3.objects.keys()].sort(),
-    ['models/experience/kwork/changes/c1/apply-data/changelogs/root-changelog.xml', 'models/experience/kwork/changes/c1/files.json', 'models/experience/kwork/changes/c1/model/buf.yaml'],
+    [`${ROOT}/changes/c1/apply-data/changelogs/root-changelog.xml`, `${ROOT}/changes/c1/files.json`, `${ROOT}/changes/c1/model/buf.yaml`],
   );
   for (const key of s3.objects.keys()) {
     assert.deepEqual(s3.tagsOf.get(key), { 'forge-kind': 'draft' }, `тег черновика: ${key}`);
   }
-  assert.equal(s3.puts.at(-1), 'models/experience/kwork/changes/c1/files.json', 'files.json замыкает запись');
+  assert.equal(s3.puts.at(-1), `${ROOT}/changes/c1/files.json`, 'files.json замыкает запись');
 });
 
 test('Повторная запись продлевает срок: все файлы перезаписаны с тегом', async () => {
@@ -189,7 +192,6 @@ test('Повторная запись продлевает срок: все фа
 
   await storage.recordDraft({
     project: PROJECT,
-    model: 'kwork',
     changeId: 'c1',
     files: [stored('model/buf.yaml', 'v1'), stored('apply-data/changelogs/root-changelog.xml', '<r/>')],
   });
@@ -199,16 +201,15 @@ test('Повторная запись продлевает срок: все фа
   // раньше последней записи.
   await storage.recordDraft({
     project: PROJECT,
-    model: 'kwork',
     changeId: 'c1',
     files: [stored('model/buf.yaml', 'v1'), stored('apply-data/changelogs/root-changelog.xml', '<r2/>')],
   });
   assert.deepEqual(
     s3.puts.slice(putsAfterFirst),
     [
-      'models/experience/kwork/changes/c1/model/buf.yaml',
-      'models/experience/kwork/changes/c1/apply-data/changelogs/root-changelog.xml',
-      'models/experience/kwork/changes/c1/files.json',
+      `${ROOT}/changes/c1/model/buf.yaml`,
+      `${ROOT}/changes/c1/apply-data/changelogs/root-changelog.xml`,
+      `${ROOT}/changes/c1/files.json`,
     ],
     'каждая запись перезаписывает все файлы, files.json — последний',
   );
@@ -224,34 +225,31 @@ test('Файл исчез: исчезнувший из перечня удалё
 
   await storage.recordDraft({
     project: PROJECT,
-    model: 'kwork',
     changeId: 'c1',
     files: [stored('model/buf.yaml', 'v1'), stored('apply-data/changelogs/root-changelog.xml', '<r/>')],
   });
   await storage.recordDraft({
     project: PROJECT,
-    model: 'kwork',
     changeId: 'c1',
     files: [stored('model/buf.yaml', 'v2')],
   });
   assert.deepEqual(
     [...s3.objects.keys()].sort(),
-    ['models/experience/kwork/changes/c1/files.json', 'models/experience/kwork/changes/c1/model/buf.yaml'],
+    [`${ROOT}/changes/c1/files.json`, `${ROOT}/changes/c1/model/buf.yaml`],
     'исчезнувший файл удалён',
   );
-  assert.equal(new TextDecoder().decode(s3.objects.get('models/experience/kwork/changes/c1/model/buf.yaml') ?? new Uint8Array(0)), 'v2');
+  assert.equal(new TextDecoder().decode(s3.objects.get(`${ROOT}/changes/c1/model/buf.yaml`) ?? new Uint8Array(0)), 'v2');
 
   await storage.publishVersion({
     project: PROJECT,
-    model: 'kwork',
     history: [],
     files: [stored('model/buf.yaml', 'v2'), stored('kit/changelogs/root-changelog.xml', '<r2/>')],
     packaging,
   });
-  assert.equal(s3.tagsOf.get('models/experience/kwork/model/buf.yaml'), undefined, 'файлы Версии модели — без тега черновика');
+  assert.equal(s3.tagsOf.get(`${ROOT}/model/buf.yaml`), undefined, 'файлы Версии модели — без тега черновика');
 });
 
-test('Дерево целиком: changeset и корневой changelog — одним деревом Liquibase, манифест в корне адреса', async () => {
+test('Дерево целиком: changeset и корневой changelog — одним деревом Liquibase, манифест в корне адреса проекта', async () => {
   const s3 = new MemoryS3();
   s3.createBucket();
   const storage = new S3ModelStorage(s3);
@@ -260,7 +258,6 @@ test('Дерево целиком: changeset и корневой changelog — �
   const cs = 'Version20261216000000_create_type_role';
   const published = await storage.publishVersion({
     project: PROJECT,
-    model: 'kwork',
     history: [changeset(cs, '-- тип')],
     files: [
       stored('model/buf.yaml', 'b'),
@@ -272,50 +269,50 @@ test('Дерево целиком: changeset и корневой changelog — �
   });
 
   // Сценарий «Дерево целиком»: root-changelog.xml и objects/ рядом —
-  // одно дерево apply-data/liquibase/changelogs/.
+  // одно дерево apply-data/liquibase/changelogs/ проекта.
   assert.deepEqual(
-    [...s3.objects.keys()].filter((key) => key.startsWith('models/experience/kwork/')).sort(),
+    [...s3.objects.keys()].filter((key) => key.startsWith(`${ROOT}/`)).sort(),
     [
-      'models/experience/kwork/apply-data/liquibase/changelogs/objects/types/Version20261216000000_create_type_role.sql',
-      'models/experience/kwork/apply-data/liquibase/changelogs/root-changelog.xml',
-      'models/experience/kwork/apply-data/opensearch/v1/mapping/order.json',
-      'models/experience/kwork/apply-data/opensearch/v1/order.json',
-      'models/experience/kwork/manifest.json',
-      'models/experience/kwork/model/buf.yaml',
+      `${ROOT}/apply-data/liquibase/changelogs/objects/types/Version20261216000000_create_type_role.sql`,
+      `${ROOT}/apply-data/liquibase/changelogs/root-changelog.xml`,
+      `${ROOT}/apply-data/opensearch/v1/mapping/order.json`,
+      `${ROOT}/apply-data/opensearch/v1/order.json`,
+      `${ROOT}/manifest.json`,
+      `${ROOT}/model/buf.yaml`,
     ],
   );
 
   // Порядок записи: история раньше файлов версии, манифест — последний.
   const puts = s3.puts;
-  const historyKey = 'models/experience/kwork/apply-data/liquibase/changelogs/objects/types/Version20261216000000_create_type_role.sql';
-  assert.ok(puts.indexOf(historyKey) < puts.indexOf('models/experience/kwork/model/buf.yaml'), 'история раньше файлов версии');
-  assert.equal(puts[puts.length - 1], 'models/experience/kwork/manifest.json', 'манифест замыкает публикацию');
+  const historyKey = `${ROOT}/apply-data/liquibase/changelogs/objects/types/Version20261216000000_create_type_role.sql`;
+  assert.ok(puts.indexOf(historyKey) < puts.indexOf(`${ROOT}/model/buf.yaml`), 'история раньше файлов версии');
+  assert.equal(puts[puts.length - 1], `${ROOT}/manifest.json`, 'манифест замыкает публикацию');
 
-  // Манифест: layout 4, версия v1, записи — пути от корня бакета, себя
-  // не перечисляет, упаковку перечисляет путями kit/<сумма>/.
+  // Манифест: layout 5, без model, версия v1, записи — пути от корня
+  // бакета, себя не перечисляет, упаковку перечисляет путями kit/<сумма>/.
   const manifest = published.manifest;
-  assert.equal(manifest.layout, 4, 'манифест называет раскладку 4');
+  assert.equal(manifest.layout, 5, 'манифест называет раскладку 5');
+  assert.equal('model' in manifest, false, 'поля model в манифесте нет');
   assert.equal(manifest.version, 'v1');
   assert.ok(!manifest.files.some((entry) => entry.path.endsWith('/manifest.json')), 'манифест себя не перечисляет');
-  const root = 'models/experience/kwork';
   assert.deepEqual(
     manifest.files.map((entry) => entry.path),
     [
-      `${root}/apply-data/liquibase/changelogs/objects/types/${cs}.sql`,
-      `${root}/model/buf.yaml`,
-      `${root}/apply-data/liquibase/changelogs/root-changelog.xml`,
-      `${root}/apply-data/opensearch/v1/order.json`,
-      `${root}/apply-data/opensearch/v1/mapping/order.json`,
+      `${ROOT}/apply-data/liquibase/changelogs/objects/types/${cs}.sql`,
+      `${ROOT}/model/buf.yaml`,
+      `${ROOT}/apply-data/liquibase/changelogs/root-changelog.xml`,
+      `${ROOT}/apply-data/opensearch/v1/order.json`,
+      `${ROOT}/apply-data/opensearch/v1/mapping/order.json`,
       `kit/${PACKAGING_SHA}/README.md`,
       `kit/${PACKAGING_SHA}/apply.sh`,
       `kit/${PACKAGING_SHA}/liquibase_libs/postgresql-42.7.14.jar`,
     ],
   );
 
-  const current = await reader.readManifest(PROJECT, 'kwork');
+  const current = await reader.readManifest(PROJECT);
   assert.ok(current !== null);
   assert.equal(current.manifestSha256, published.manifestSha256);
-  assert.equal(current.manifestSha256, createHash('sha256').update(s3.objects.get('models/experience/kwork/manifest.json') ?? new Uint8Array(0)).digest('hex'));
+  assert.equal(current.manifestSha256, createHash('sha256').update(s3.objects.get(`${ROOT}/manifest.json`) ?? new Uint8Array(0)).digest('hex'));
 });
 
 test('Без папок версии: в apply-data/liquibase один каталог changelogs, model/latest.json не пишется', async () => {
@@ -325,7 +322,6 @@ test('Без папок версии: в apply-data/liquibase один ката�
 
   await storage.publishVersion({
     project: PROJECT,
-    model: 'kwork',
     history: [changeset('Version20261216000000_create_type_role', '-- тип')],
     files: [stored('model/buf.yaml', 'b'), stored('kit/changelogs/root-changelog.xml', '<r/>')],
     packaging,
@@ -338,16 +334,16 @@ test('Без папок версии: в apply-data/liquibase один ката�
   assert.deepEqual(
     [...new Set(
       keys
-        .filter((key) => key.startsWith('models/experience/kwork/apply-data/liquibase/'))
-        .map((key) => key.slice('models/experience/kwork/apply-data/liquibase/'.length).split('/')[0]),
+        .filter((key) => key.startsWith(`${ROOT}/apply-data/liquibase/`))
+        .map((key) => key.slice(`${ROOT}/apply-data/liquibase/`.length).split('/')[0]),
     )],
     ['changelogs'],
   );
-  assert.equal(keys.includes('models/experience/kwork/model/latest.json'), false, 'model/latest.json не пишется');
+  assert.equal(keys.includes(`${ROOT}/model/latest.json`), false, 'model/latest.json не пишется');
   assert.ok(keys.every((key) => !/\/model\/v?\d+\//.test(key)), 'папок версии у модуля нет');
 });
 
-test('Модуль без папки версии: buf.yaml и прото — в model/, reader читает области по манифесту', async () => {
+test('Модуль без папки версии: пакеты в model/, reader читает области проекта по манифесту', async () => {
   const s3 = new MemoryS3();
   s3.createBucket();
   const storage = new S3ModelStorage(s3);
@@ -355,43 +351,99 @@ test('Модуль без папки версии: buf.yaml и прото — в
 
   await storage.publishVersion({
     project: PROJECT,
-    model: 'kwork',
     history: [changeset('Version20261216000000_create_type_role', '-- тип')],
     files: [
       stored('model/buf.yaml', 'b'),
-      stored('model/proto/experience/kwork/v1/kwork.proto', 'syntax'),
+      stored('model/proto/experience/achievement_case/v1/achievement_case.proto', 'syntax'),
       stored('model/vendor/googleapis/google/type/date.proto', 'дата'),
       stored('kit/changelogs/root-changelog.xml', '<r/>'),
-      stored('kit/opensearch/kwork.json', '{}'),
+      stored('kit/opensearch/achievement_case.json', '{}'),
     ],
     packaging,
   });
 
-  // Сценарий «Модуль без папки версии».
-  assert.ok(s3.objects.has('models/experience/kwork/model/buf.yaml'));
-  assert.ok(s3.objects.has('models/experience/kwork/model/proto/experience/kwork/v1/kwork.proto'));
-  assert.equal([...s3.objects.keys()].filter((key) => /^models\/experience\/kwork\/model\/[^/]+\/$/.test(key)).length, 0);
+  // Сценарий «Модуль без папки версии»: пакеты проекта — в model/.
+  assert.ok(s3.objects.has(`${ROOT}/model/buf.yaml`));
+  assert.ok(s3.objects.has(`${ROOT}/model/proto/experience/achievement_case/v1/achievement_case.proto`));
 
-  const modelArea = await reader.readAreaFiles(PROJECT, 'kwork', 'model');
+  const modelArea = await reader.readAreaFiles(PROJECT, 'model');
   assert.ok(modelArea !== null);
   assert.deepEqual(
     modelArea.map((file) => file.path).sort(),
-    ['model/buf.yaml', 'model/proto/experience/kwork/v1/kwork.proto', 'model/vendor/googleapis/google/type/date.proto'],
+    ['model/buf.yaml', 'model/proto/experience/achievement_case/v1/achievement_case.proto', 'model/vendor/googleapis/google/type/date.proto'],
   );
 
-  const kitArea = await reader.readAreaFiles(PROJECT, 'kwork', 'kit');
+  const kitArea = await reader.readAreaFiles(PROJECT, 'kit');
   assert.ok(kitArea !== null);
   assert.deepEqual(
     kitArea.map((file) => file.path).sort(),
-    ['kit/changelogs/objects/types/Version20261216000000_create_type_role.sql', 'kit/changelogs/root-changelog.xml', 'kit/opensearch/kwork.json'],
+    ['kit/changelogs/objects/types/Version20261216000000_create_type_role.sql', 'kit/changelogs/root-changelog.xml', 'kit/opensearch/achievement_case.json'],
   );
 
   // Расхождение суммы файла — отказ с именем файла; манифеста нет — null.
-  s3.objects.set('models/experience/kwork/apply-data/opensearch/v1/kwork.json', new TextEncoder().encode('испорчен'));
-  await assert.rejects(() => reader.readAreaFiles(PROJECT, 'kwork', 'kit'), /не сходится с манифестом: experience\/kwork\/models\/experience\/kwork\/apply-data\/opensearch\/v1\/kwork\.json/);
+  s3.objects.set(`${ROOT}/apply-data/opensearch/v1/achievement_case.json`, new TextEncoder().encode('испорчен'));
+  await assert.rejects(() => reader.readAreaFiles(PROJECT, 'kit'), /не сходится с манифестом: experience\/models\/experience\/apply-data\/opensearch\/v1\/achievement_case\.json/);
 
-  const absent = await reader.readManifest(PROJECT, 'orders');
+  const absent = await reader.readManifest('orders');
   assert.equal(absent, null, 'манифеста нет — null');
+});
+
+test('Вторая модель проекта: один манифест, пакеты обеих моделей, changeset обеих моделей в одном дереве', async () => {
+  const s3 = new MemoryS3();
+  s3.createBucket();
+  const storage = new S3ModelStorage(s3);
+
+  // Первая модель проекта — achievement-case.
+  const firstCs = stored('kit/changelogs/objects/tables/Version20261221000000_create_table_achievement_case.sql', '-- кейс');
+  const first = await storage.publishVersion({
+    project: PROJECT,
+    history: [firstCs],
+    files: [
+      stored('model/buf.yaml', 'b'),
+      stored('model/proto/experience/achievement_case/v1/achievement_case.proto', 'первая'),
+      stored('kit/changelogs/root-changelog.xml', '<r1/>'),
+      stored('kit/opensearch/achievement_case.json', '{"a":1}'),
+    ],
+    packaging,
+  });
+
+  // Вторая модель проекта — user: дописывает свой changeset в то же дерево,
+  // манифест один, пакеты обеих моделей в model/.
+  const secondCs = stored('kit/changelogs/objects/tables/Version20261221010000_create_table_user.sql', '-- пользователь');
+  const second = await storage.publishVersion({
+    project: PROJECT,
+    history: [firstCs, secondCs],
+    files: [
+      stored('model/buf.yaml', 'b'),
+      stored('model/proto/experience/achievement_case/v1/achievement_case.proto', 'первая'),
+      stored('model/proto/experience/user/v1/user.proto', 'вторая'),
+      stored('kit/changelogs/root-changelog.xml', '<r2/>'),
+      stored('kit/opensearch/achievement_case.json', '{"a":1}'),
+      stored('kit/opensearch/user.json', '{"u":1}'),
+    ],
+    packaging,
+  });
+
+  const manifests = [...s3.objects.keys()].filter((key) => key.startsWith('models/') && key.endsWith('/manifest.json'));
+  assert.deepEqual(manifests, [`${ROOT}/manifest.json`], 'манифест в адресе проекта один');
+  assert.equal(second.manifest.layout, 5);
+  assert.ok(!('model' in second.manifest), 'поля model в манифесте нет');
+  assert.notEqual(second.manifestSha256, first.manifestSha256, 'публикация второй модели меняет сумму манифеста');
+  assert.ok(s3.objects.has(`${ROOT}/model/proto/experience/achievement_case/v1/achievement_case.proto`), 'пакет первой модели в model/');
+  assert.ok(s3.objects.has(`${ROOT}/model/proto/experience/user/v1/user.proto`), 'пакет второй модели в model/');
+
+  // Сценарий «История общая для моделей проекта»: changeset обеих моделей —
+  // в models/experience/apply-data/liquibase/changelogs/objects/, корневой
+  // changelog в этом дереве один; прежний changeset байт-в-байт прежний.
+  assert.equal(new TextDecoder().decode(s3.objects.get(`${ROOT}/apply-data/liquibase/changelogs/objects/tables/Version20261221000000_create_table_achievement_case.sql`) ?? new Uint8Array(0)), '-- кейс', 'прежний changeset байт-в-байт равен');
+  assert.equal(new TextDecoder().decode(s3.objects.get(`${ROOT}/apply-data/liquibase/changelogs/objects/tables/Version20261221010000_create_table_user.sql`) ?? new Uint8Array(0)), '-- пользователь', 'changeset второй модели дописан в то же дерево');
+  const changelogRoots = [...s3.objects.keys()].filter((key) => key.endsWith('/changelogs/root-changelog.xml'));
+  assert.deepEqual(changelogRoots, [`${ROOT}/apply-data/liquibase/changelogs/root-changelog.xml`], 'корневой changelog один');
+
+  // Сценарий «Индексы двух моделей»: в apply-data/opensearch/v1/ лежат
+  // achievement_case.json и user.json.
+  assert.ok(s3.objects.has(`${ROOT}/apply-data/opensearch/v1/achievement_case.json`), 'Index JSON первой модели в opensearch/v1/');
+  assert.ok(s3.objects.has(`${ROOT}/apply-data/opensearch/v1/user.json`), 'Index JSON второй модели в opensearch/v1/');
 });
 
 test('Файл модуля исчез: запись model/ прежнего манифеста, которой нет в новой, удалена', async () => {
@@ -401,11 +453,10 @@ test('Файл модуля исчез: запись model/ прежнего м�
 
   await storage.publishVersion({
     project: PROJECT,
-    model: 'kwork',
     history: [],
     files: [
       stored('model/buf.yaml', 'b'),
-      stored('model/proto/experience/kwork/v1/kwork.proto', 'первая'),
+      stored('model/proto/experience/achievement_case/v1/achievement_case.proto', 'первая'),
       stored('kit/changelogs/root-changelog.xml', '<r/>'),
     ],
     packaging,
@@ -415,7 +466,6 @@ test('Файл модуля исчез: запись model/ прежнего м�
   // публикации его нет, манифест не перечисляет.
   const second = await storage.publishVersion({
     project: PROJECT,
-    model: 'kwork',
     history: [],
     files: [
       stored('model/buf.yaml', 'b'),
@@ -424,7 +474,7 @@ test('Файл модуля исчез: запись model/ прежнего м�
     packaging,
   });
 
-  assert.equal(s3.objects.has('models/experience/kwork/model/proto/experience/kwork/v1/kwork.proto'), false, 'исчезнувший файл модуля удалён');
+  assert.equal(s3.objects.has(`${ROOT}/model/proto/experience/achievement_case/v1/achievement_case.proto`), false, 'исчезнувший файл модуля удалён');
   assert.ok(!second.manifest.files.some((entry) => entry.path.endsWith('.proto')), 'манифест его не перечисляет');
 });
 
@@ -435,24 +485,22 @@ test('Обновление на месте: корневой changelog и Index 
 
   await storage.publishVersion({
     project: PROJECT,
-    model: 'kwork',
     history: [changeset('Version20261216000000_create_type_role', '-- тип')],
     files: [stored('model/buf.yaml', 'b'), stored('kit/changelogs/root-changelog.xml', '<r1/>'), stored('kit/opensearch/order.json', '{"v":1}')],
     packaging,
   });
   await storage.publishVersion({
     project: PROJECT,
-    model: 'kwork',
     history: [changeset('Version20261216000000_create_type_role', '-- тип')],
     files: [stored('model/buf.yaml', 'b'), stored('kit/changelogs/root-changelog.xml', '<r2/>'), stored('kit/opensearch/order.json', '{"v":2}'), stored('kit/opensearch-mapping/order.json', '{"vip":1}')],
     packaging,
   });
 
-  assert.equal(new TextDecoder().decode(s3.objects.get('models/experience/kwork/apply-data/liquibase/changelogs/root-changelog.xml') ?? new Uint8Array(0)), '<r2/>', 'корневой changelog перезаписан');
-  assert.equal(new TextDecoder().decode(s3.objects.get('models/experience/kwork/apply-data/opensearch/v1/order.json') ?? new Uint8Array(0)), '{"v":2}', 'Index JSON перезаписан');
-  const indexFiles = [...s3.objects.keys()].filter((key) => key.startsWith('models/experience/kwork/apply-data/opensearch/v1/') && !key.includes('/mapping/'));
-  assert.deepEqual(indexFiles, ['models/experience/kwork/apply-data/opensearch/v1/order.json'], 'второго файла индекса в v1/ нет');
-  assert.ok(s3.objects.has('models/experience/kwork/apply-data/opensearch/v1/mapping/order.json'), 'дополнение mapping записано');
+  assert.equal(new TextDecoder().decode(s3.objects.get(`${ROOT}/apply-data/liquibase/changelogs/root-changelog.xml`) ?? new Uint8Array(0)), '<r2/>', 'корневой changelog перезаписан');
+  assert.equal(new TextDecoder().decode(s3.objects.get(`${ROOT}/apply-data/opensearch/v1/order.json`) ?? new Uint8Array(0)), '{"v":2}', 'Index JSON перезаписан');
+  const indexFiles = [...s3.objects.keys()].filter((key) => key.startsWith(`${ROOT}/apply-data/opensearch/v1/`) && !key.includes('/mapping/'));
+  assert.deepEqual(indexFiles, [`${ROOT}/apply-data/opensearch/v1/order.json`], 'второго файла индекса в v1/ нет');
+  assert.ok(s3.objects.has(`${ROOT}/apply-data/opensearch/v1/mapping/order.json`), 'дополнение mapping записано');
 });
 
 test('Новый changeset дописан: ключи истории читаются до первой записи, та же сумма — пропуск', async () => {
@@ -462,26 +510,26 @@ test('Новый changeset дописан: ключи истории читаю�
 
   const first = changeset('Version20261216000000_create_type_role', '-- тип');
   const second = changeset('Version20261216001000_create_table_customer', '-- таблица');
-  await storage.publishVersion({ project: PROJECT, model: 'kwork', history: [first, second], files: [stored('model/buf.yaml', 'b')], packaging });
+  await storage.publishVersion({ project: PROJECT, history: [first, second], files: [stored('model/buf.yaml', 'b')], packaging });
   const eventsAfterFirst = s3.events.length;
 
   // Вторая публикация повторяет первый changeset байт-в-байт и добавляет третий.
   const third = changeset('Version20261216002000_create_table_order', '-- заказ');
-  await storage.publishVersion({ project: PROJECT, model: 'kwork', history: [first, third], files: [stored('model/buf.yaml', 'v2')], packaging });
+  await storage.publishVersion({ project: PROJECT, history: [first, third], files: [stored('model/buf.yaml', 'v2')], packaging });
 
   const round = s3.events.slice(eventsAfterFirst);
   const firstWrite = round.findIndex((line) => line.startsWith('put '));
   assert.ok(firstWrite > 0, 'вторая публикация что-то записала');
-  for (const line of round.filter((item) => item.startsWith(`get models/${PROJECT}/kwork/apply-data/liquibase/changelogs/objects/`))) {
+  for (const line of round.filter((item) => item.startsWith(`get ${ROOT}/apply-data/liquibase/changelogs/objects/`))) {
     assert.ok(round.indexOf(line) < firstWrite, `ключ истории читается до первой записи: ${line}`);
   }
   assert.equal(
-    round.includes('put models/experience/kwork/apply-data/liquibase/changelogs/objects/types/Version20261216000000_create_type_role.sql'),
+    round.includes(`put ${ROOT}/apply-data/liquibase/changelogs/objects/types/Version20261216000000_create_type_role.sql`),
     false,
     'файл с той же суммой не перезаписан',
   );
-  assert.equal(s3.puts.filter((key) => key === 'models/experience/kwork/apply-data/liquibase/changelogs/objects/types/Version20261216001000_create_table_customer.sql').length, 1, 'первый changeset записан один раз');
-  assert.equal(new TextDecoder().decode(s3.objects.get('models/experience/kwork/apply-data/liquibase/changelogs/objects/types/Version20261216002000_create_table_order.sql') ?? new Uint8Array(0)), '-- заказ', 'новый changeset дописан');
+  assert.equal(s3.puts.filter((key) => key === `${ROOT}/apply-data/liquibase/changelogs/objects/types/Version20261216001000_create_table_customer.sql`).length, 1, 'первый changeset записан один раз');
+  assert.equal(new TextDecoder().decode(s3.objects.get(`${ROOT}/apply-data/liquibase/changelogs/objects/types/Version20261216002000_create_table_order.sql`) ?? new Uint8Array(0)), '-- заказ', 'новый changeset дописан');
 });
 
 test('Конфликт в истории — отказ до всякой записи', async () => {
@@ -490,7 +538,7 @@ test('Конфликт в истории — отказ до всякой зап
   const storage = new S3ModelStorage(s3);
 
   const conflict = changeset('Version20261216000000_create_type_role', '-- тип');
-  await storage.publishVersion({ project: PROJECT, model: 'kwork', history: [conflict], files: [stored('model/buf.yaml', 'b')], packaging });
+  await storage.publishVersion({ project: PROJECT, history: [conflict], files: [stored('model/buf.yaml', 'b')], packaging });
   const keysBefore = [...s3.objects.keys()].sort();
   const eventsBefore = s3.events.length;
 
@@ -498,7 +546,6 @@ test('Конфликт в истории — отказ до всякой зап
     () =>
       storage.publishVersion({
         project: PROJECT,
-        model: 'kwork',
         history: [{ path: conflict.path, bytes: new TextEncoder().encode('-- другой тип') }],
         files: [stored('model/buf.yaml', 'v2')],
         packaging,
@@ -510,19 +557,18 @@ test('Конфликт в истории — отказ до всякой зап
   assert.deepEqual([...s3.objects.keys()].sort(), keysBefore, 'в S3 ничего не изменилось, манифест прежний');
 });
 
-test('Прежние объекты не тронуты: публикация раскладки 4 не трогает объекты прежних раскладок', async () => {
+test('Прежние объекты не тронуты: публикация раскладки 5 не трогает объекты раскладки 4 под адресом модели', async () => {
   const s3 = new MemoryS3();
   s3.createBucket();
   const storage = new S3ModelStorage(s3);
 
-  // Объекты прежних публикаций: model/<номер>/, apply-data/<номер>/,
-  // apply-data/changelogs/ и model/latest.json раскладки 3.
+  // Объекты прежних публикаций раскладки 4 — адрес модели
+  // models/<проект>/<модель>/: манифест, дерево и модуль под ней.
   const former = new Map<string, Uint8Array>([
-    ['models/experience/kwork/model/1/manifest.json', new TextEncoder().encode('{"layout":3}')],
-    ['models/experience/kwork/model/1/buf.yaml', new TextEncoder().encode('прежний')],
-    ['models/experience/kwork/apply-data/1/changelogs/root-changelog.xml', new TextEncoder().encode('<r1/>')],
-    ['models/experience/kwork/apply-data/changelogs/objects/types/old.sql', new TextEncoder().encode('-- старое')],
-    ['models/experience/kwork/model/latest.json', new TextEncoder().encode('{"version":1}')],
+    ['models/experience/achievement-case/manifest.json', new TextEncoder().encode('{"layout":4}')],
+    ['models/experience/achievement-case/apply-data/liquibase/changelogs/root-changelog.xml', new TextEncoder().encode('<r1/>')],
+    ['models/experience/achievement-case/apply-data/liquibase/changelogs/objects/types/old.sql', new TextEncoder().encode('-- старое')],
+    ['models/experience/achievement-case/model/buf.yaml', new TextEncoder().encode('прежний')],
   ]);
   for (const [key, bytes] of former) {
     s3.objects.set(key, bytes);
@@ -530,7 +576,6 @@ test('Прежние объекты не тронуты: публикация р
 
   await storage.publishVersion({
     project: PROJECT,
-    model: 'kwork',
     history: [changeset('Version20261216000000_create_type_role', '-- тип')],
     files: [stored('model/buf.yaml', 'новый'), stored('kit/changelogs/root-changelog.xml', '<r/>')],
     packaging,
@@ -541,23 +586,23 @@ test('Прежние объекты не тронуты: публикация р
   }
 });
 
-test('чтение манифеста иной раскладки — отказ', async () => {
+test('манифест раскладки 4 в корне адреса проекта — отказ', async () => {
   const s3 = new MemoryS3();
   s3.createBucket();
   const reader = new S3VersioningReader(s3);
 
   const manifest = {
     project: PROJECT,
-    model: 'kwork',
+    model: 'achievement-case',
     version: 2,
-    layout: 3,
+    layout: 4,
     files: [],
   };
-  s3.objects.set('models/experience/kwork/manifest.json', new TextEncoder().encode(JSON.stringify(manifest)));
+  s3.objects.set(`${ROOT}/manifest.json`, new TextEncoder().encode(JSON.stringify(manifest)));
 
   await assert.rejects(
-    () => reader.readManifest(PROJECT, 'kwork'),
-    /называет неподерживаемую раскладку 3 .* обновите Рабочий процесс/,
+    () => reader.readManifest(PROJECT),
+    /называет неподерживаемую раскладку 4 .* обновите Рабочий процесс/,
   );
 });
 

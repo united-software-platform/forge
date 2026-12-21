@@ -339,10 +339,11 @@ function checkSamePackage(
 
 /**
  * Файл модели каталога пакета модуля: существующий по адресу пространства
- * имён записи либо создаваемый с единственным пакетом модуля. Каталог
+ * имён записи либо создаваемый с пакетом записи <проект>.<модель>.v1 —
+ * даже когда модуль уже содержит пакеты других моделей проекта. Пакет
+ * вне пространства имён проекта — отказ с именем чужого пакета. Каталог
  * совпадает с пакетом — правило PACKAGE_DIRECTORY_MATCH набора MINIMAL
- * закреплённого buf (решение 22 ADR); файлы модуля с иным пакетом файл
- * модели не принимают.
+ * закреплённого buf (решение 22 ADR).
  */
 function modelFileTarget(source: ModelSource, namespace: ModuleNamespace): ModelFileTarget {
   const moduleFile = namespace.modelFilePath.slice('proto/'.length);
@@ -352,23 +353,21 @@ function modelFileTarget(source: ModelSource, namespace: ModuleNamespace): Model
   const packages = new Set(
     source.files.map((file) => file.package).filter((pkg) => pkg !== ''),
   );
-  if (packages.size === 1) {
-    const packageName = [...packages][0];
-    if (packageName !== namespace.packageName) {
-      return {
-        violations: [
-          `файлы модуля объявляют пакет ${packageName}, а пространство имён записи — ${namespace.packageName}: файл модели создаётся только в пространстве имён записи`,
-        ],
-      };
-    }
-    return { file: namespace.modelFilePath, createFile: true, packageName };
-  }
   if (packages.size === 0) {
     return {
       violations: ['в модуле нет объявленного пакета — файл модели не создаётся; подготовьте модуль командой init'],
     };
   }
-  return {
-    violations: [`в модуле несколько пакетов (${[...packages].sort().join(', ')}) — файл модели не создаётся`],
-  };
+  const projectSegment = namespace.packageName.split('.')[0];
+  const foreign = [...packages]
+    .filter((pkg) => pkg.split('.')[0] !== projectSegment)
+    .sort();
+  if (foreign.length > 0) {
+    return {
+      violations: [
+        `файлы модуля объявляют пакет ${foreign.join(', ')} вне пространства имён проекта ${projectSegment} — файл модели создаётся только в пространстве имён проекта ${projectSegment}`,
+      ],
+    };
+  }
+  return { file: namespace.modelFilePath, createFile: true, packageName: namespace.packageName };
 }

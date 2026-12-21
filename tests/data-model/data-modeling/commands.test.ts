@@ -265,6 +265,56 @@ test('расположение: файла модели нет — создаё�
   ok(await tools.check.execute({}));
 });
 
+test('расположение: Сущность второй модели проекта — файл по адресу записи, пакет другой модели не тронут', async () => {
+  // Сценарий «Сущность второй модели проекта»: модуль содержит
+  // proto/experience/user/v1/user.proto, запись называет проект experience
+  // и модель achievement-case — Сущность AchievementCase записана в файл
+  // второй модели с пакетом experience.achievement_case.v1, user.proto
+  // байт в байт прежний.
+  const userProto = [
+    'syntax = "proto3";',
+    '',
+    'package experience.user.v1;',
+    '',
+    'message UserId {',
+    '  string value = 1;',
+    '}',
+    '',
+    'message User {',
+    '  UserId id = 1;',
+    '}',
+    '',
+  ].join('\n');
+  const project = await tempProject([
+    { path: 'buf.yaml', content: BUF_YAML },
+    { path: 'proto/experience/user/v1/user.proto', content: userProto },
+  ]);
+  await writeFile(join(project, '.forge-work.json'), '{"model":"achievement-case","project":"experience","changeId":"test"}\n', 'utf8');
+  const tools = toolset(project);
+
+  ok(await tools.addEntity.execute({ entityName: 'AchievementCase' }));
+
+  assert.equal(
+    await readFile(join(project, 'proto/experience/achievement_case/v1/achievement_case.proto'), 'utf8'),
+    [
+      'syntax = "proto3";',
+      '',
+      'package experience.achievement_case.v1;',
+      '',
+      'message AchievementCaseId {',
+      '  string value = 1;',
+      '}',
+      '',
+      'message AchievementCase {',
+      '  AchievementCaseId id = 1;',
+      '}',
+      '',
+    ].join('\n'),
+  );
+  assert.equal(await readFile(join(project, 'proto/experience/user/v1/user.proto'), 'utf8'), userProto, 'user.proto байт в байт прежний');
+  ok(await tools.check.execute({}));
+});
+
 test('канонический вид: рукописная раскладка приводится к формату buf', async () => {
   const project = await tempProject([
     { path: 'buf.yaml', content: BUF_YAML },

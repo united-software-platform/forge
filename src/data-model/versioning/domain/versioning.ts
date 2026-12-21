@@ -1,14 +1,14 @@
-// Домен операции «Версионирование»: имя модели и его правило, идентификатор
-// Изменения модели, манифест раскладки 4, ссылка и контракт записи хранилища.
-// Хранилище хранит Модель данных и Данные наката: черновик Изменения модели —
-// зеркало рабочего каталога, Версия модели — модуль модели и Данные наката,
-// замкнутые манифестом в корне адреса модели. Адрес модели — три области:
-// apply-data/liquibase/ — одно дерево Liquibase без версий, отражающее
-// состояние базы данных; apply-data/opensearch/v1/ — индексы по версии прото;
-// model/ — модуль модели без папки версии. Номеров Версий модели нет:
-// Версия модели отождествляется суммой манифеста. Соответствие пути файла
-// в комплекте и пути от корня бакета задаёт правило раскладки — прямое
-// storageKeyOf и обратное kitPathOf.
+// Домен операции «Версионирование»: имена проекта и модели и их правила,
+// идентификатор Изменения модели, манифест раскладки 5, ссылка и контракт
+// записи хранилища. Хранилище хранит Модель данных и Данные наката: черновик
+// Изменения модели — зеркало рабочего каталога, Версия модели — модуль модели
+// со всеми пакетами проекта и Данные наката, замкнутые манифестом в корне
+// адреса проекта. Адрес проекта — три области: apply-data/liquibase/ — одно
+// дерево Liquibase без версий, отражающее состояние базы данных проекта;
+// apply-data/opensearch/v1/ — индексы по версии прото; model/ — модуль
+// модели без папки версии. Версия модели одна на проект и отождествляется
+// суммой манифеста. Соответствие пути файла в комплекте и пути от корня
+// бакета задаёт правило раскладки — прямое storageKeyOf и обратное kitPathOf.
 
 /** Имя модели — один сегмент: строчные латинские буквы, цифры и дефисы,
  *  начинается и заканчивается буквой или цифрой; сегмент ключа S3. */
@@ -29,8 +29,9 @@ export class ModelName {
   }
 }
 
-/** Имя проекта-потребителя — тот же сегмент, что имя модели; над моделью
- *  в адресе S3: models/<проект>/<модель>/. */
+/** Имя проекта-потребителя — тот же сегмент, что имя модели; корень адреса
+ *  проекта в S3: models/<проект>/ и первая часть пространства имён пакетов
+ *  модуля модели. */
 export class ProjectName {
   readonly value: string;
 
@@ -48,23 +49,21 @@ export class ProjectName {
   }
 }
 
-/** Адрес модели в S3: models/<проект>/<модель>/ — внутри три области:
- *  Данные наката, модуль модели и черновики Изменений модели; манифест —
- *  в корне адреса. Проект и модель проверяются своими правилами. */
+/** Адрес проекта в S3: models/<проект>/ — внутри три области: Данные наката,
+ *  модуль модели со всеми пакетами проекта и черновики Изменений модели;
+ *  манифест — в корне адреса. Проект проверяется своим правилом. */
 export class ModelAddress {
   readonly project: string;
-  readonly model: string;
-  /** Корень области модели относительно бакета: models/<проект>/<модель>. */
+  /** Корень адреса проекта относительно бакета: models/<проект>. */
   readonly root: string;
 
-  private constructor(project: string, model: string) {
+  private constructor(project: string) {
     this.project = project;
-    this.model = model;
-    this.root = `models/${project}/${model}`;
+    this.root = `models/${project}`;
   }
 
-  static from(project: string, model: string): ModelAddress {
-    return new ModelAddress(ProjectName.from(project).value, ModelName.from(model).value);
+  static from(project: string): ModelAddress {
+    return new ModelAddress(ProjectName.from(project).value);
   }
 }
 
@@ -99,27 +98,27 @@ export interface VersionManifestEntry {
   readonly size: number;
 }
 
-/** Манифест Версии модели — один на модель, в корне адреса: перечисляет
- *  модуль модели, дерево Liquibase, индексы и дополнения mapping, файлы
- *  упаковки путями от корня бакета; называет проект, модель, версию прото
- *  полем version и раскладку полем layout; себя не перечисляет; пишется
- *  последним и заменяет прежний. Его сумма отождествляет Версию модели. */
+/** Манифест Версии модели — один на проект, в корне адреса: перечисляет
+ *  модуль модели со всеми пакетами проекта, дерево Liquibase, индексы
+ *  и дополнения mapping, файлы упаковки путями от корня бакета; называет
+ *  проект, версию прото полем version и раскладку полем layout; себя
+ *  не перечисляет; пишется последним и заменяет прежний. Его сумма
+ *  отождествляет Версию модели. */
 export interface VersionManifest {
   readonly project: string;
-  readonly model: string;
   readonly version: string;
   readonly layout: number;
   readonly files: readonly VersionManifestEntry[];
 }
 
-/** Раскладка этого изменения: манифест в корне адреса модели. */
-export const LAYOUT = 4;
+/** Раскладка этого изменения: манифест в корне адреса проекта. */
+export const LAYOUT = 5;
 
-/** Ссылка на Версию модели: проект, имя модели, версия прото и контрольная
- *  сумма манифеста. Прав доступа к хранилищу ссылка не несёт. */
+/** Ссылка на Версию модели: проект, версия прото и контрольная сумма
+ *  манифеста — Версия модели одна на проект. Прав доступа к хранилищу
+ *  ссылка не несёт. */
 export interface Reference {
   readonly project: string;
-  readonly model: string;
   readonly version: string;
   readonly sha256: string;
 }
@@ -139,10 +138,9 @@ export interface PublishedVersion {
 
 /** Черновик Изменения модели в хранилище: модуль модели — с префиксом
  *  model/ — и Данные наката — с префиксом apply-data/ — из рабочего
- *  каталога запуска. */
+ *  каталога запуска. Область Изменения модели живёт в адресе проекта. */
 export interface DraftSnapshot {
   readonly project: string;
-  readonly model: string;
   readonly changeId: string;
   readonly files: readonly StoredFile[];
 }
@@ -159,12 +157,11 @@ export interface VersionPackaging {
 
 /** Версия модели для публикации: история — changeset комплекта с путями
  *  kit/changelogs/objects/**; файлы — прочий материал Версии модели:
- *  модуль модели, корневой changelog, Index JSON и дополнения mapping;
- *  упаковка — записи каталога kit/<сумма>/ без записи файлов. Манифест
- *  комплекта не строится: его собирает мост при доставке. */
+ *  модуль модели со всеми пакетами проекта, корневой changelog, Index JSON
+ *  и дополнения mapping; упаковка — записи каталога kit/<сумма>/ без записи
+ *  файлов. Манифест комплекта не строится: его собирает мост при доставке. */
 export interface VersionSnapshot {
   readonly project: string;
-  readonly model: string;
   readonly history: readonly StoredFile[];
   readonly files: readonly StoredFile[];
   readonly packaging: VersionPackaging;
@@ -184,27 +181,41 @@ export interface ModelStorage {
   publishVersion(snapshot: VersionSnapshot): Promise<PublishedVersion>;
 }
 
-/** Публикация требует модуль модели: buf.yaml и файл модели по адресу
- *  пространства имён записи — proto/<проект>/<модель>/v1/<модель>.proto
- *  (дефисы имён — подчёркиваниями). Нет — имя отсутствующей части, всё
- *  на месте — undefined. */
-export function missingPublishPart(project: string, model: string, moduleModelPaths: readonly string[]): string | undefined {
+/** Публикация требует модуль модели. С моделью в записи — buf.yaml и файл
+ *  модели записи по адресу пространства имён proto/<проект>/<модель>/v1/
+ *  <модель>.proto (дефисы имён — подчёркиваниями); без модели — у импорта —
+ *  buf.yaml и хотя бы один файл под proto/<проект>/. Всякий файл под proto/
+ *  вне пространства имён проекта — нарушение с именем файла. Всё на месте —
+ *  undefined; возвращённая строка — готовая причина отказа. */
+export function missingPublishPart(project: string, model: string | undefined, moduleModelPaths: readonly string[]): string | undefined {
   if (!moduleModelPaths.includes('buf.yaml')) {
-    return 'модуля модели — buf.yaml';
+    return 'модуль модели неполон — нет buf.yaml';
   }
   const segment = (value: string) => value.replace(/-/g, '_');
-  const modelFile = `proto/${segment(project)}/${segment(model)}/${PROTO_VERSION}/${segment(model)}.proto`;
-  if (!moduleModelPaths.includes(modelFile)) {
-    return `модуля модели — ${modelFile}`;
+  const namespace = `proto/${segment(project)}/`;
+  for (const path of moduleModelPaths) {
+    if (path.startsWith('proto/') && !path.startsWith(namespace)) {
+      return `файл модуля вне пространства имён проекта ${namespace}: ${path}`;
+    }
+  }
+  if (model !== undefined) {
+    const modelFile = `proto/${segment(project)}/${segment(model)}/${PROTO_VERSION}/${segment(model)}.proto`;
+    if (!moduleModelPaths.includes(modelFile)) {
+      return `модуль модели неполон — нет файла модели ${modelFile}`;
+    }
+    return undefined;
+  }
+  if (!moduleModelPaths.some((path) => path.startsWith(namespace))) {
+    return `модуль модели пуст — нет файлов под ${namespace}`;
   }
   return undefined;
 }
 
-/** Ссылка из опубликованной версии. */
+/** Ссылка из опубликованной версии — без модели: Версия модели одна
+ *  на проект. */
 export function referenceOf(published: PublishedVersion): Reference {
   return {
     project: published.manifest.project,
-    model: published.manifest.model,
     version: published.manifest.version,
     sha256: published.manifestSha256,
   };

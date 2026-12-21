@@ -32,7 +32,7 @@ const LIQUIBASE_LIBS_DIR = resolve(forgeRoot, 'liquibase_libs');
 
 const SUBCOMMANDS = new Set(['open', 'save', 'publish', 'clean', 'import', 'setup']);
 const USAGE =
-  'допустимы: open --project <имя> --model <имя>, save --work <каталог>, publish --work <каталог>, clean --work <каталог>, import --project <имя> --model <имя> --from <каталог>, setup';
+  'допустимы: open --project <имя> --model <имя>, save --work <каталог>, publish --work <каталог>, clean --work <каталог>, import --project <имя> --from <каталог>, setup';
 
 function failUsage(message: string): never {
   process.stderr.write(`${message}\n`);
@@ -165,6 +165,11 @@ try {
       break;
     }
     case 'import': {
+      // Импорт публикует первую Версию модели проекта целиком — все пакеты
+      // каталога; модель в аргументах не задаётся.
+      if (option('model') !== undefined) {
+        failUsage(`import: модель не задаётся — импорт публикует проект со всеми пакетами каталога (${USAGE})`);
+      }
       output = await new ImportModelUseCase({
         reader,
         workingCopies,
@@ -173,7 +178,6 @@ try {
         publish: publishUseCase(),
       }).execute({
         project: requireOption('project', 'import'),
-        model: requireOption('model', 'import'),
         from: pathOption('from', 'import'),
       });
       break;

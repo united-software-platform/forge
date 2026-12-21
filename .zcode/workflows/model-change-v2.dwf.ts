@@ -20,21 +20,22 @@ args:
     required: true
   model:
     type: string
-    description: "Имя модели в S3 — строчные латинские буквы, цифры и дефисы:
-      открытие Изменения модели создаёт рабочий каталог запуска в forge и, если у
-      модели есть Версия модели, скачивает её модуль в каталог."
+    description: "Имя модели записи — строчные латинские буквы, цифры и дефисы:
+      пакет, с которого начинается Изменение модели; формирование пишет в её
+      файл proto/<project>/<model>/v1/<model>.proto."
     required: true
   destination:
     type: string
     description: "Каталог доставки в рабочем каталоге запуска — относительный путь
       без «..», не корень модуля buf и не рабочий каталог запуска: после принятия
       в нём появляются model/ (Модель данных) и kit/ (комплект Данных наката);
-      по умолчанию models/<project>/<model>."
+      по умолчанию models/<project>."
   project:
     type: string
     description: "Имя проекта-потребителя в S3 — строчные латинские буквы, цифры
-      и дефисы: адрес модели models/<project>/<model>/; пространство имён модуля
-      модели выводится из него автоматически."
+      и дефисы: адрес проекта models/<project>/, одна Версия модели и один
+      комплект на проект; пространство имён модуля выводится из него
+      автоматически."
     required: true
   database:
     type: string
@@ -246,7 +247,7 @@ const insecureTls = argFlag("insecure_tls");
 const destinationArg = argText("destination", "");
 const destinationSegments = destinationArg.split("/").filter((segment) => segment !== "" && segment !== ".");
 const destination =
-  destinationSegments.length > 0 ? destinationSegments.join("/") : `models/${consumerProject}/${model}`;
+  destinationSegments.length > 0 ? destinationSegments.join("/") : `models/${consumerProject}`;
 
 const BRIDGE = ".zcode/workflows/forge-bridge.mjs";
 
@@ -347,11 +348,11 @@ function parseOpened(stdout: string): OpenedChange | undefined {
   }
 }
 
-/** Ссылка на Версию модели — из ответа публикации: проект, модель, версия
- *  прото строкой и сумма манифеста модели; её получает мост доставки. */
+/** Ссылка на Версию модели проекта — из ответа публикации: проект, версия
+ *  прото строкой и сумма манифеста проекта; её получает мост доставки.
+ *  Версия модели одна на проект — модель ссылка не называет. */
 interface VersionReference {
   project: string;
-  model: string;
   version: string;
   sha256: string;
 }
@@ -360,7 +361,7 @@ interface VersionReference {
 interface PublishedVersion {
   /** Версия прото и индексов — та же, что в ссылке. */
   version: string;
-  /** Ссылка на Версию модели — её получает мост доставки и отчёт. */
+  /** Ссылка на Версию модели проекта — её получает мост доставки и отчёт. */
   reference: VersionReference;
 }
 
@@ -370,7 +371,7 @@ function parsePublished(stdout: string): PublishedVersion | undefined {
     const payload = JSON.parse(stdout) as {
       status?: unknown;
       version?: unknown;
-      reference?: { project?: unknown; model?: unknown; version?: unknown; sha256?: unknown };
+      reference?: { project?: unknown; version?: unknown; sha256?: unknown };
     };
     const reference = payload.reference;
     if (
@@ -378,7 +379,6 @@ function parsePublished(stdout: string): PublishedVersion | undefined {
       payload.status !== "published" ||
       typeof payload.version !== "string" ||
       payload.version === "" ||
-      typeof reference?.model !== "string" ||
       reference.version !== payload.version ||
       typeof reference.sha256 !== "string" ||
       !/^[0-9a-f]{64}$/.test(reference.sha256)
@@ -387,7 +387,7 @@ function parsePublished(stdout: string): PublishedVersion | undefined {
     }
     return {
       version: payload.version,
-      reference: { project: reference.project, model: reference.model, version: reference.version, sha256: reference.sha256 },
+      reference: { project: reference.project, version: reference.version, sha256: reference.sha256 },
     };
   } catch {
     return undefined;
@@ -475,10 +475,10 @@ function baseVersionLine(): string {
     : `базовая Версия модели — сумма манифеста ${baseManifestSha256}`;
 }
 
-/** Опубликованная Версия модели в сообщениях — адрес модели и сумма манифеста
- *  из ссылки; до публикации сумма не названа. */
+/** Опубликованная Версия модели в сообщениях — проект и сумма манифеста из
+ *  ссылки; до публикации сумма не названа. Версия модели одна на проект. */
 function publishedName(): string {
-  return `Версия модели ${consumerProject}/${model} (сумма манифеста ${publishedReference === undefined ? "не названа публикацией" : publishedReference.sha256})`;
+  return `Версия модели проекта ${consumerProject} (сумма манифеста ${publishedReference === undefined ? "не названа публикацией" : publishedReference.sha256})`;
 }
 
 // Потолок проходов: доработки по решению человека попытки не считают.
@@ -497,7 +497,7 @@ if (model === "") {
   setupProblems.push("не задано имя модели — передайте аргумент model: имя модели в S3.");
 }
 if (consumerProject === "") {
-  setupProblems.push("не задано имя проекта — передайте аргумент project: проект-потребитель в адресе S3 models/<project>/<model>.");
+  setupProblems.push("не задано имя проекта — передайте аргумент project: проект-потребитель в адресе S3 models/<project>/.");
 } else if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(consumerProject)) {
   setupProblems.push(
     `имя проекта — один сегмент строчных латинских букв, цифр и дефисов — получено: ${consumerProject}`,
@@ -575,9 +575,9 @@ const FORMATION_TOOL_CONTRACT = [
   "",
   "ПОРЯДОК — сначала то, на что ссылаются:",
   "  1. model_init {project} — один раз, только пока в проекте нет ни buf.yaml, ни proto/; " +
-  "     пространство имён модуля выводится из записи рабочего каталога: файл модели — " +
-  "     proto/<проект>/<модель>/v1/<модель>.proto, пакет — <проект>.<модель>.v1; " +
-    "несуществующий каталог создаст сам. Пакет — из задания; не задан — forge.<имя проекта>: сегменты латиницей через точку, без дефисов.",
+    "     пространство имён модуля выводится из записи рабочего каталога: файл модели — " +
+    "     proto/<проект>/<модель>/v1/<модель>.proto, пакет — <проект>.<модель>.v1; " +
+    "несуществующий каталог создаст сам.",
   "  2. model_add_enum {project, enum, values} — по вызову на перечисление; значений не меньше одного.",
   "  3. model_add_entity {project, entity} — по вызову на Сущность. Идентификатор id Инструмент пишет сам.",
   "  4. model_add_attribute {project, entity, attribute, type, optional} — по вызову на Атрибут; " +
@@ -594,11 +594,12 @@ const FORMATION_TOOL_CONTRACT = [
   "ИМЕНА — латиницей. Сущность и перечисление — PascalCase (Project, OrderStatus); Атрибут — snake_case (customer, created_at); " +
     "значение перечисления — верхним регистром через подчёркивание, без префикса (NEW, IN_PROGRESS): префикс ORDER_STATUS_ добавит Инструмент. " +
     "Timestamp и Date — обозначения типов, именами не станут. " +
+    "Имена Сущностей и перечислений уникальны во всём модуле: имя, занятое в пакете другой модели проекта, — отказ «имя занято». " +
     "Слова Намерения переводи английскими словами: Проект → Project, Категория → Category. " +
     "Транслитерация (Proekt, Pokupatel) проходит проверку Инструмента, но даёт неверные имена.",
   "",
   "КОД ВЫХОДА — по нему следующее действие; код возврата и вывод команды — в результате вызова:",
-  "  0 — выполнено: stdout называет записанный файл и элемент («записан proto/…/model.proto: Customer.name — номер 2»). Следующий вызов.",
+  "  0 — выполнено: stdout называет записанный файл и элемент («записан proto/…/<модель>.proto: Customer.name — номер 2»). Следующий вызов.",
   "  1 — отказ: причина в stderr, ничего не записано. Читай причину так:",
   "      «тип вне словаря: <Имя>», где <Имя> — твоя Сущность или перечисление: их ещё нет в черновике — добавь их инструментом шага 2 или 3 и повтори Атрибут;",
   "      «Сущности <Имя> нет в черновике» — сначала model_add_entity;",
@@ -612,11 +613,13 @@ const FORMATION_TOOL_CONTRACT = [
   "ГРАНИЦА ИНСТРУМЕНТА — инструменты только добавляют. Удалить, переименовать или изменить существующее, " +
     "ввести ограничение (уникальность, проверка) или тип вне словаря Инструмент не может: попытка — отказ " +
     "с кодом 1 «тип вне словаря» или кодом 2 по схеме вызова. " +
+    "Модуль может содержать пакеты других моделей проекта — их файлы не меняй: новые Сущности и перечисления " +
+    "пиши в файл своей модели proto/<проект>/<модель>/v1/<модель>.proto. " +
     "Намерению или доработке нужно невыразимое — черновик оставь как есть и верни refusal: что именно невыразимо, " +
     "какой словарный вариант передаёт тот же смысл и что нужно от вызвавшего.",
   "",
   "ЧЕРНОВИК — состояние смотри инструментом чтения read_draft {project}: в ответе файлы каталога проекта; " +
-    "buf.yaml — модуль создан, proto/**/model.proto — Сущности, Атрибуты, перечисления. В доработке добавляй только недостающее.",
+    "buf.yaml — модуль создан, proto/**/<модель>.proto — Сущности, Атрибуты, перечисления. В доработке добавляй только недостающее.",
   "",
   "ПРИМЕР — образец вызовов для другого Намерения; вызовы этого запуска — свои, по Намерению задания. " +
     "<проект> — каталог проекта из задания. Намерение примера: «Покупатель: имя, дата рождения, заметка. " +
@@ -739,7 +742,7 @@ function formationAsk(rework: string): string {
     `${state}\n` +
     `Намерение: ${intent}\n` +
     `Ход работы: 1) посмотри текущий черновик инструментом чтения read_draft с аргументом project: ${modelProject} — ` +
-    `buf.yaml в ответе означает, что модуль создан, proto/**/model.proto — Сущности и перечисления; ` +
+    `buf.yaml в ответе означает, что модуль создан, proto/**/<модель>.proto — Сущности и перечисления; ` +
     `2) реши, какие Сущности, Атрибуты и перечисления выражают Намерение, и назови их английскими именами; ` +
     `3) выполни вызовы в порядке контракта, каждый проверяя по коду выхода; 4) заверши инструментом model_check.\n` +
     `Готово, когда model_check ответил «Нарушений нет.» и у каждого элемента Намерения есть Сущность, Атрибут или перечисление. ` +
@@ -906,15 +909,20 @@ try {
       break;
     }
 
-    // Черновик вызывающему показывает содержимое инструмента чтения, а не путь от субагента.
-    const protoFiles = draftListing.filter((item) => item.path.startsWith("proto/") && item.path.endsWith("model.proto"));
-    draftPath = protoFiles.length > 0 ? `${modelProject}/${protoFiles[0].path}` : "";
-    const draftDigest = protoFiles.map((item) => item.content).join("\n");
+    // Черновик вызывающему показывает содержимое инструмента чтения, а не путь
+    // от субагента. Путь файла модели строится из аргументов запуска —
+    // proto/<project>/<model>/v1/<model>.proto, дефисы имён — подчёркивания:
+    // путь детерминирован, поиск по суффиксу не нужен.
+    const segment = (value: string) => value.replace(/-/g, "_");
+    const modelFile = `proto/${segment(consumerProject)}/${segment(model)}/v1/${segment(model)}.proto`;
+    const modelFiles = draftListing.filter((item) => item.path === modelFile);
+    draftPath = modelFiles.length > 0 ? `${modelProject}/${modelFile}` : "";
+    const draftDigest = modelFiles.map((item) => item.content).join("\n");
     if (draftPath !== "") {
       try {
         await artifact.markdown(
           "draft",
-          `${protoFiles.map((item) => `## ${modelProject}/${item.path}\n\n\`\`\`proto\n${item.content}\n\`\`\``).join("\n\n")}\n`,
+          `${modelFiles.map((item) => `## ${modelProject}/${item.path}\n\n\`\`\`proto\n${item.content}\n\`\`\``).join("\n\n")}\n`,
           { title: "Черновик Модели данных" },
         );
       } catch {
@@ -1398,7 +1406,10 @@ if (outcome === "accepted" && publishedReference !== undefined) {
 
 phase("Собрать отчёт запуска");
 if (draftPath === "" && started) {
-  notCovered.push(`черновик не найден: read_draft не вернул proto/**/model.proto`);
+  const segment = (value: string) => value.replace(/-/g, "_");
+  notCovered.push(
+    `черновик не найден: read_draft не вернул файл модели proto/${segment(consumerProject)}/${segment(model)}/v1/${segment(model)}.proto`,
+  );
 }
 
 const headline =

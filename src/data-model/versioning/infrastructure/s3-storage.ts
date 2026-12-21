@@ -1,20 +1,22 @@
-// Реализация хранилища по раскладке 4:
-//   models/<проект>/<модель>/manifest.json                    Версия модели — пишется последним, заменяет прежний
-//   models/<проект>/<модель>/apply-data/liquibase/changelogs/{root-changelog.xml, objects/<вид>/…sql}   одно дерево Liquibase без версий
-//   models/<проект>/<модель>/apply-data/opensearch/v1/{<индекс>.json, mapping/<индекс>.json}            индексы по версии прото
-//   models/<проект>/<модель>/model/{buf.yaml, proto/**, vendor/**}   модуль модели без папки версии
-//   models/<проект>/<модель>/changes/<идентификатор>/{files.json, model/**, apply-data/**}
-//   kit/current.json, kit/<сумма описания>/{kit.json, README.md, apply.sh, liquibase_libs/**}   упаковка — вне модели
+// Реализация хранилища по раскладке 5 — адрес проекта, модели — пакеты
+// одного модуля:
+//   models/<проект>/manifest.json                    Версия модели проекта — пишется последним, заменяет прежний
+//   models/<проект>/apply-data/liquibase/changelogs/{root-changelog.xml, objects/<вид>/…sql}   одно дерево Liquibase без версий — changeset всех моделей проекта
+//   models/<проект>/apply-data/opensearch/v1/{<индекс>.json, mapping/<индекс>.json}            индексы по версии прото
+//   models/<проект>/model/{buf.yaml, proto/**, vendor/**}   модуль модели со всеми пакетами проекта, без папки версии
+//   models/<проект>/changes/<идентификатор>/{files.json, model/**, apply-data/**}
+//   kit/current.json, kit/<сумма описания>/{kit.json, README.md, apply.sh, liquibase_libs/**}   упаковка — вне проектов
 // Черновик — зеркало: прежний перечень даёт исчезнувшие файлы, новый
 // перечень замыкает запись. Публикация пишет новые changeset дерева
 // Liquibase — чтением каждого ключа до записи: та же сумма — пропуск,
 // иная — отказ до всякой записи, — затем корневой changelog, Index JSON
 // и дополнения mapping на их места, затем модуль в model/ с удалением
 // исчезнувших по прежнему манифесту, последним — манифест в корень адреса
-// (layout: 4, каждая запись — путь от корня бакета, одно имя на файл).
-// model/latest.json не пишется. Упаковку публикация не пишет: её записывает
-// подготовка бакета, читатель S3PackagingReader сверяет файлы по суммам
-// описания kit.json. Прежние раскладки не читаются и не переносятся.
+// проекта (layout: 5, каждая запись — путь от корня бакета, одно имя
+// на файл). model/latest.json не пишется. Упаковку публикация не пишет:
+// её записывает подготовка бакета, читатель S3PackagingReader сверяет
+// файлы по суммам описания kit.json. Прежние раскладки не читаются
+// и не переносятся.
 
 import { createHash } from 'node:crypto';
 import { EnvironmentError } from '../../shared/index.ts';
@@ -57,12 +59,12 @@ interface CurrentPackaging {
 const MANIFEST_KEY = 'manifest.json';
 const KIT_CURRENT_KEY = 'kit/current.json';
 
-function modelRoot(project: string, model: string): string {
-  return `models/${project}/${model}`;
+function modelRoot(project: string): string {
+  return `models/${project}`;
 }
 
-function changeRoot(project: string, model: string, changeId: string): string {
-  return `${modelRoot(project, model)}/changes/${changeId}`;
+function changeRoot(project: string, changeId: string): string {
+  return `${modelRoot(project)}/changes/${changeId}`;
 }
 
 function decodeJson<T>(bytes: Uint8Array | null, what: string): T {
@@ -90,7 +92,7 @@ export class S3ModelStorage implements ModelStorage {
   }
 
   async recordDraft(snapshot: DraftSnapshot): Promise<void> {
-    const root = changeRoot(snapshot.project, snapshot.model, snapshot.changeId);
+    const root = changeRoot(snapshot.project, snapshot.changeId);
 
     // Прежний перечень — что удалить; его отсутствие — первая запись.
     const previousBytes = await this.s3.getObject(`${root}/files.json`);
@@ -111,7 +113,7 @@ export class S3ModelStorage implements ModelStorage {
   }
 
   async publishVersion(snapshot: VersionSnapshot): Promise<PublishedVersion> {
-    const address = ModelAddress.from(snapshot.project, snapshot.model);
+    const address = ModelAddress.from(snapshot.project);
 
     // Прежний манифест — что считать действующей Версией модели: его записи
     // model/ дают исчезнувшие файлы модуля; сам манифест перезаписывается
@@ -160,12 +162,11 @@ export class S3ModelStorage implements ModelStorage {
       }
     }
 
-    // Манифест — последним в корень адреса: перечисляет модуль, дерево
-    // Liquibase, индексы и упаковку путями от корня бакета; себя не
-    // перечисляет.
+    // Манифест — последним в корень адреса проекта: перечисляет модуль,
+    // дерево Liquibase, индексы и упаковку путями от корня бакета; себя
+    // не перечисляет.
     const manifest: VersionManifest = {
       project: snapshot.project,
-      model: snapshot.model,
       version: PROTO_VERSION,
       layout: LAYOUT,
       files: [...historyEntries, ...fileEntries, ...packagingEntries(snapshot.packaging)],
@@ -186,7 +187,7 @@ function packagingEntries(packaging: VersionPackaging): VersionManifestEntry[] {
   }));
 }
 
-/** Чтение хранилища: манифест в корне адреса модели и файлы Версии модели
+/** Чтение хранилища: манифест в корне адреса проекта и файлы Версии модели
  *  по областям — каждый файл читается по пути манифеста от корня бакета
  *  и сверяется контрольной суммой манифеста. Иная раскладка — отказ. */
 export class S3VersioningReader implements VersioningReader {
@@ -196,29 +197,29 @@ export class S3VersioningReader implements VersioningReader {
     this.s3 = s3;
   }
 
-  async readManifest(project: string, model: string): Promise<PublishedVersion | null> {
-    const bytes = await this.s3.getObject(`${modelRoot(project, model)}/${MANIFEST_KEY}`);
+  async readManifest(project: string): Promise<PublishedVersion | null> {
+    const bytes = await this.s3.getObject(`${modelRoot(project)}/${MANIFEST_KEY}`);
     if (bytes === null) {
       return null;
     }
     const manifest = decodeJson<VersionManifest>(bytes, 'манифест модели');
     if (manifest.layout !== LAYOUT) {
       throw new EnvironmentError(
-        `манифест модели ${project}/${model} называет неподерживаемую раскладку ${manifest.layout ?? 'без номера'} — обновите Рабочий процесс; модель прежней раскладки открывается как новая`,
+        `манифест проекта ${project} называет неподерживаемую раскладку ${manifest.layout ?? 'без номера'} — обновите Рабочий процесс; прежние публикации не переносятся`,
       );
     }
     return { manifest, manifestSha256: sha256(bytes) };
   }
 
-  async readAreaFiles(project: string, model: string, area: 'model' | 'kit'): Promise<readonly StoredFile[] | null> {
-    const current = await this.readManifest(project, model);
+  async readAreaFiles(project: string, area: 'model' | 'kit'): Promise<readonly StoredFile[] | null> {
+    const current = await this.readManifest(project);
     if (current === null) {
       return null;
     }
-    const address = ModelAddress.from(project, model);
+    const address = ModelAddress.from(project);
     const files: StoredFile[] = [];
     for (const entry of current.manifest.files) {
-      // Записи упаковки лежат вне адреса модели — kit/<сумма>/; читатель
+      // Записи упаковки лежат вне адреса проекта — kit/<сумма>/; читатель
       // областей их не читает: комплект базовой Версии модели собирается
       // без упаковки. Записи вне правила раскладки — прежних раскладок
       // или посторонние — тоже не читаются.
@@ -237,7 +238,7 @@ export class S3VersioningReader implements VersioningReader {
       const bytes = await this.s3.getObject(entry.path);
       if (bytes === null || sha256(bytes) !== entry.sha256 || bytes.length !== entry.size) {
         throw new EnvironmentError(
-          `файл Версии модели не сходится с манифестом: ${project}/${model}/${entry.path}`,
+          `файл Версии модели не сходится с манифестом: ${project}/${entry.path}`,
         );
       }
       files.push({ path: kitPath, bytes });
