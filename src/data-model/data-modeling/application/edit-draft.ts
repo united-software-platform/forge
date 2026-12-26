@@ -21,7 +21,7 @@ import {
   planAddEnum,
   planAddEnumValue,
 } from '../domain/plan.ts';
-import { ModuleNamespace } from '../domain/names.ts';
+import { ModuleNamespace } from '../../index.ts';
 import type {
   AddAttributeInput,
   AddEntityInput,

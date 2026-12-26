@@ -7,6 +7,7 @@
 
 import type { PublishedVersion, StoredFile } from '../domain/versioning.ts';
 import type { AssembleKitDataOutput, KitPackaging, KitPackagingDescription } from '../../apply/index.ts';
+import type { ProjectModel } from '../../index.ts';
 
 /** Порт чтения хранилища: действующий манифест — models/<проект>/
  *  manifest.json — и файлы Версии модели по областям с проверкой сумм;
@@ -91,4 +92,23 @@ export interface PackagingWriter {
 /** Порт генерации идентификаторов Изменения модели. */
 export interface ChangeIdGenerator {
   next(): string;
+}
+
+/** Ответ загрузки Модели проекта: дерево и путь рабочего каталога —
+ *  относительно корня forge, лежит в .tmp/model-work/ и игнорируется git;
+ *  каталог убирает вызвавший, нагрузив им свои правки. */
+export interface ProjectModelLoaded {
+  readonly projectModel: ProjectModel;
+  readonly workDir: string;
+}
+
+/** Порт загрузки Модели проекта: по имени проекта-потребителя читает
+ *  манифест и файлы области model/ из S3 со сверкой сумм, пишет их
+ *  в рабочий каталог, разбирает модуль читателем корня и возвращает
+ *  собранное дерево; в S3 — только чтение. Отказы — исключения
+ *  с причиной: имя проекта вне правила (до обращения к S3), проект
+ *  не опубликован, манифест иной раскладки, модуль с нарушениями,
+ *  S3 недоступен; при отказе рабочий каталог убран [CLAR-008]. */
+export interface ProjectModelLoader {
+  load(input: { readonly project: string }): Promise<ProjectModelLoaded>;
 }

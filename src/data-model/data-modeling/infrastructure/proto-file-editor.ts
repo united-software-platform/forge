@@ -118,3 +118,48 @@ export function insertImport(
   }
   return insertLinesBefore(content, 1, [line, '']);
 }
+
+/** Удаляет строки с startLine по endLine (1-based, включительно) вместе
+ *  с комментарием, стоящим вплотную над удаляемым объявлением. */
+export function removeLines(content: string, startLine: number, endLine: number): string {
+  const split = content.split('\n');
+  let start = Math.min(Math.max(startLine, 1), split.length);
+  while (start > 1 && (split[start - 2]?.trimStart().startsWith('//') ?? false)) {
+    start -= 1;
+  }
+  split.splice(start - 1, endLine - start + 1);
+  return split.join('\n');
+}
+
+/** Заменяет в строке поля обозначение типа и ключевое слово optional;
+ *  имя, номер и комментарии строки остаются на месте. */
+export function replaceFieldLine(
+  content: string,
+  line: number,
+  attributeType: AttributeType,
+  optional: boolean,
+): string {
+  const split = content.split('\n');
+  const index = line - 1;
+  const field = /^(\s*)(optional\s+)?([A-Za-z_][\w.]*)(\s+)([A-Za-z_]\w*)(\s*=\s*\d+\s*;)(.*)$/;
+  const match = field.exec(split[index] ?? '');
+  if (match === null) {
+    throw new Error(`строка ${line} не выглядит строкой поля proto — правка не применена`);
+  }
+  const [, indent, , , space, name, tail, comment] = match;
+  const { text } = protoFieldTypeOf(attributeType);
+  split[index] = `${indent}${optional ? 'optional ' : ''}${text}${space}${name}${tail}${comment}`;
+  return split.join('\n');
+}
+
+/** Удаляет строку импорта с данным путём; импорта нет — файл без изменений. */
+export function removeImportLine(content: string, importPath: string): string {
+  const expected = `import "${importPath}";`;
+  const split = content.split('\n');
+  const index = split.findIndex((line) => line.trim() === expected);
+  if (index === -1) {
+    return content;
+  }
+  split.splice(index, 1);
+  return split.join('\n');
+}
