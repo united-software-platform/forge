@@ -54,6 +54,7 @@ export type {
 export {
   buildProjectModel,
   findProjectNode,
+  validateProjectModel,
   walkProjectNode,
 } from './domain/project-model.ts';
 export type { BuildProjectModelResult } from './domain/project-model.ts';

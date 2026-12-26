@@ -9,6 +9,11 @@ import type {
 } from '../../index.ts';
 import type {
   ModelSource,
+  EntityNode,
+  EnumNode,
+  ModelNode,
+  ProjectModel,
+  ProjectModelChange,
   SourceEnum,
   SourceFile,
   SourceMessage,
@@ -20,8 +25,8 @@ import {
   isSnakeCase,
   isUpperSnakeCase,
   parseCommonTypeDesignation,
+  ModuleNamespace,
 } from '../../index.ts';
-import type { ModuleNamespace } from '../../index.ts';
 
 export interface AddEntityPlan {
   readonly kind: 'add-entity';
@@ -74,6 +79,84 @@ export type EditPlan =
   | AddAttributePlan
   | AddEnumPlan
   | AddEnumValuePlan;
+
+/** План правки commit Модели проекта: действующие планы дополнений и новые
+ *  планы — удаление, изменение Атрибута, файлы моделей. */
+export type CommitEditPlan =
+  | EditPlan
+  | ChangeAttributePlan
+  | RemoveEntityPlan
+  | RemoveAttributePlan
+  | RemoveEnumPlan
+  | RemoveEnumValuePlan
+  | CreateModelFilePlan
+  | RemoveModelFilePlan;
+
+/** Планы commit, правящие один файл. */
+export type CommitFilePlan = Exclude<CommitEditPlan, RemoveModelFilePlan>;
+
+/** Атрибут в составе создаваемого файла модели: имя, тип, обязательность,
+ *  номер — из дерева Модели проекта. */
+export interface PlannedAttribute {
+  readonly name: string;
+  readonly type: AttributeType;
+  readonly optional: boolean;
+  readonly number: number;
+}
+
+/** Изменение Атрибута: тип и обязательность; номер и комментарии строки
+ *  поля на месте. */
+export interface ChangeAttributePlan {
+  readonly kind: 'change-attribute';
+  readonly file: string;
+  readonly entityName: string;
+  readonly attributeName: string;
+  readonly attributeType: AttributeType;
+  readonly optional: boolean;
+}
+
+/** Удаление Сущности: сообщения Сущности и её идентификатора. */
+export interface RemoveEntityPlan {
+  readonly kind: 'remove-entity';
+  readonly file: string;
+  readonly entityName: string;
+}
+
+export interface RemoveAttributePlan {
+  readonly kind: 'remove-attribute';
+  readonly file: string;
+  readonly entityName: string;
+  readonly attributeName: string;
+}
+
+export interface RemoveEnumPlan {
+  readonly kind: 'remove-enum';
+  readonly file: string;
+  readonly enumName: string;
+}
+
+export interface RemoveEnumValuePlan {
+  readonly kind: 'remove-enum-value';
+  readonly file: string;
+  readonly enumName: string;
+  readonly valueName: string;
+}
+
+/** Создание файла модели: заголовок пакета и объявления состава —
+ *  Сущности с Атрибутами, перечисления со значениями. */
+export interface CreateModelFilePlan {
+  readonly kind: 'create-model-file';
+  readonly file: string;
+  readonly packageName: string;
+  readonly entities: readonly { readonly name: string; readonly attributes: readonly PlannedAttribute[] }[];
+  readonly enums: readonly { readonly name: string; readonly values: readonly EnumValueEntry[] }[];
+}
+
+/** Удаление файлов пакета модели с опустевшими каталогами. */
+export interface RemoveModelFilePlan {
+  readonly kind: 'remove-model-file';
+  readonly files: readonly string[];
+}
 
 export type PlanResult<TPlan> =
   | { readonly plan: TPlan }
@@ -365,4 +448,180 @@ function modelFileTarget(source: ModelSource, namespace: ModuleNamespace): Model
     };
   }
   return { file: namespace.modelFilePath, createFile: true, packageName: namespace.packageName };
+}
+
+// -- Планы из перечня изменений Модели проекта ------------------------------
+//
+// Commit строит планы по верхним узлам перечня: новая модель — файл со всем
+// составом, удалённая — удаление файлов; добавленные узлы — действующими
+// планами; изменённые и удалённые — планами изменения и удаления. Дети
+// удалённого узла отдельных планов не получают. Порядок — файл новой модели,
+// удаления, изменения Атрибутов, дополнения (решение 2 и 4 изменения
+// project-model-commit).
+
+/** Файл модели каталога пакета модели дерева. */
+function modelFilePathOf(tree: ProjectModel, model: ModelNode): string {
+  return ModuleNamespace.from(tree.name, model.name).modelFilePath;
+}
+
+/** Путь файла из дерева — относительно проекта: дескрипторы называют файлы
+ *  относительно модуля, файлы модуля лежат под proto/. */
+function projectFileOf(moduleFile: string): string {
+  return moduleFile.startsWith('proto/') ? moduleFile : `proto/${moduleFile}`;
+}
+
+function addEntityPlanOf(tree: ProjectModel, node: EntityNode): AddEntityPlan {
+  const file = modelFilePathOf(tree, node.parent);
+  const createFile = !node.parent.files.some((name) => projectFileOf(name) === file);
+  return {
+    kind: 'add-entity',
+    file,
+    createFile,
+    ...(createFile ? { packageName: node.parent.packageName } : {}),
+    entityName: node.name,
+  };
+}
+
+function addEnumPlanOf(tree: ProjectModel, node: EnumNode): AddEnumPlan {
+  const file = modelFilePathOf(tree, node.parent);
+  const createFile = !node.parent.files.some((name) => projectFileOf(name) === file);
+  return {
+    kind: 'add-enum',
+    file,
+    createFile,
+    ...(createFile ? { packageName: node.parent.packageName } : {}),
+    enumName: node.name,
+    // Нулевое значение с префиксом перечисления — как у команд формирования.
+    values: [
+      { name: `${enumValuePrefix(node.name)}UNSPECIFIED`, number: 0 },
+      ...node.children.map((value) => ({ name: value.name, number: value.number })),
+    ],
+  };
+}
+
+function createModelFilePlanOf(tree: ProjectModel, node: ModelNode): CreateModelFilePlan {
+  const entities: CreateModelFilePlan['entities'] = node.children
+    .filter((child): child is EntityNode => child.kind === 'entity')
+    .map((child) => ({
+      name: child.name,
+      attributes: child.children.map((attribute) => ({
+        name: attribute.name,
+        type: attribute.type,
+        optional: attribute.optional,
+        number: attribute.number,
+      })),
+    }));
+  const enums: CreateModelFilePlan['enums'] = node.children
+    .filter((child): child is EnumNode => child.kind === 'enum')
+    .map((child) => ({
+      name: child.name,
+      values: [
+        { name: `${enumValuePrefix(child.name)}UNSPECIFIED`, number: 0 },
+        ...child.children.map((value) => ({ name: value.name, number: value.number })),
+      ],
+    }));
+  return {
+    kind: 'create-model-file',
+    file: modelFilePathOf(tree, node),
+    packageName: node.packageName,
+    entities,
+    enums,
+  };
+}
+
+/** Планы правки из перечня изменений Модели проекта — по верхним узлам. */
+export function plansOfProjectModelChanges(
+  tree: ProjectModel,
+  changes: readonly ProjectModelChange[],
+): readonly CommitEditPlan[] {
+  const creates: CommitEditPlan[] = [];
+  const removals: CommitEditPlan[] = [];
+  const modifications: CommitEditPlan[] = [];
+  const additions: CommitEditPlan[] = [];
+  // План новой Сущности пишет её поле id — отдельного плана Атрибуту id нет.
+  const addedEntityPaths = new Set(
+    changes
+      .filter((entry) => entry.action === 'добавлено' && entry.node.kind === 'entity')
+      .map((entry) => entry.path),
+  );
+  let skipPrefix: string | null = null;
+  for (const entry of changes) {
+    if (skipPrefix !== null && entry.path.startsWith(skipPrefix)) {
+      continue; // ребёнок узла, покрытого планом верхнего узла
+    }
+    skipPrefix = null;
+    const node = entry.node;
+    if (node.kind === 'project') {
+      continue; // корень в перечень не входит
+    }
+    switch (node.kind) {
+      case 'model': {
+        if (entry.action === 'добавлено') {
+          creates.push(createModelFilePlanOf(tree, node));
+        } else {
+          removals.push({ kind: 'remove-model-file', files: node.files.map(projectFileOf) });
+        }
+        skipPrefix = `${entry.path}/`;
+        continue;
+      }
+      case 'entity': {
+        if (entry.action === 'удалено') {
+          removals.push({ kind: 'remove-entity', file: projectFileOf(node.file), entityName: node.name });
+          skipPrefix = `${entry.path}/`;
+        } else {
+          additions.push(addEntityPlanOf(tree, node));
+        }
+        continue;
+      }
+      case 'enum': {
+        if (entry.action === 'удалено') {
+          removals.push({ kind: 'remove-enum', file: projectFileOf(node.file), enumName: node.name });
+          skipPrefix = `${entry.path}/`;
+        } else {
+          additions.push(addEnumPlanOf(tree, node));
+          // План перечисления пишет все значения дерева разом.
+          skipPrefix = `${entry.path}/`;
+        }
+        continue;
+      }
+      case 'attribute': {
+        const entity = node.parent;
+        if (node.name === 'id' && addedEntityPaths.has(entity.path)) {
+          continue; // поле id покрыто планом новой Сущности
+        }
+        if (entry.action === 'удалено') {
+          removals.push({ kind: 'remove-attribute', file: projectFileOf(entity.file), entityName: entity.name, attributeName: node.name });
+        } else if (entry.action === 'изменено') {
+          modifications.push({
+            kind: 'change-attribute',
+            file: projectFileOf(entity.file),
+            entityName: entity.name,
+            attributeName: node.name,
+            attributeType: node.type,
+            optional: node.optional,
+          });
+        } else {
+          additions.push({
+            kind: 'add-attribute',
+            file: projectFileOf(entity.file),
+            entityName: entity.name,
+            attributeName: node.name,
+            attributeType: node.type,
+            optional: node.optional,
+            number: node.number,
+          });
+        }
+        continue;
+      }
+      default: {
+        const en = node.parent;
+        if (entry.action === 'удалено') {
+          removals.push({ kind: 'remove-enum-value', file: projectFileOf(en.file), enumName: en.name, valueName: node.name });
+        } else {
+          additions.push({ kind: 'add-enum-value', file: projectFileOf(en.file), enumName: en.name, valueName: node.name, number: node.number });
+        }
+      }
+    }
+  }
+  return [...creates, ...removals, ...modifications, ...additions];
 }

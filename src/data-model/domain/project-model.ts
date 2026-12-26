@@ -76,6 +76,9 @@ export interface ProjectModel extends ProjectNodeBase {
   change(path: string, input: AttributeChangeInput): ProjectModelActionResult;
   /** Перечень изменений относительно загруженного состояния. */
   changes(): readonly ProjectModelChange[];
+  /** Дерево, считающее текущее состояние загруженным: состояния узлов
+   *  сбрасываются, перечень изменений пуст. Вызывается после commit. */
+  asLoaded(): ProjectModel;
 }
 
 /** Модель проекта — пакет модуля `<проект>.<модель>.v1`: имя — сегмент
@@ -259,6 +262,14 @@ function validateProjectSource(project: string, source: ModelSource): readonly V
   return violations;
 }
 
+/** Проверяет дерево Модели проекта правилами формата Модели данных — тем же
+ *  кодом, что Сверка 1: дерево переводится в источник модуля и проходит
+ *  buildModel и правила пространства имён. Пустой перечень — дерево
+ *  допустимо. */
+export function validateProjectModel(tree: ProjectModel): readonly Violation[] {
+  return validateProjectSource(tree.name, { files: projectModelToDraft(tree) });
+}
+
 interface AssembleOptions {
   readonly project: string;
   readonly manifestSha256: string;
@@ -313,6 +324,14 @@ function assembleProjectModel(options: AssembleOptions): ProjectModel {
     remove: (path: string): ProjectModelActionResult => removeAction(root, path),
     change: (path: string, input: AttributeChangeInput): ProjectModelActionResult => changeAction(root, path, input),
     changes: (): readonly ProjectModelChange[] => projectModelChanges(root),
+    asLoaded: (): ProjectModel =>
+      assembleProjectModel({
+        project,
+        manifestSha256,
+        source: { files: projectModelToDraft(root) },
+        loaded: null,
+        removed: [],
+      }),
   };
 
   for (const [packageName, files] of [...packageFiles].sort(([a], [b]) => (a < b ? -1 : 1))) {

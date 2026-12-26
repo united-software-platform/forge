@@ -1,6 +1,6 @@
 // Публичный вход контекста «Моделирование данных»: сценарии команд
-// формирования черновика и их контракты. Импорт внутренних файлов контекста
-// из другого контекста запрещён — только отсюда.
+// формирования черновика, их контракты и commit Модели проекта. Импорт
+// внутренних файлов контекста из другого контекста запрещён — только отсюда.
 
 export {
   InitModelUseCase,
@@ -19,3 +19,11 @@ export type {
   AddEnumValueInput,
   CheckModelInput,
 } from './application/contracts.ts';
+export { CommitProjectModelUseCase } from './application/commit-project-model.ts';
+export type {
+  CommitProjectModelInput,
+  CommitProjectModelOutput,
+  CommitProjectModelCommitted,
+  CommittedFile,
+} from './application/commit-project-model.ts';
+export { commitProjectModel } from './infrastructure/commit-project-model.ts';

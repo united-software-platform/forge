@@ -32,6 +32,7 @@ import { S3Client } from '../../../src/data-model/versioning/infrastructure/s3-c
 import { amzTimestamp, signS3Request } from '../../../src/data-model/versioning/infrastructure/s3-signature.ts';
 import { readS3Environment } from '../../../src/data-model/versioning/infrastructure/s3-environment.ts';
 import { kitPathOf, createProjectModelLoader, ModelAddress } from '../../../src/data-model/versioning/index.ts';
+import { commitProjectModel } from '../../../src/data-model/data-modeling/index.ts';
 import { dropDatabase, recreateDatabase, requireSecrets, runLiquibaseUpdate } from '../../support/apply-training-project.ts';
 
 const forgeRoot = resolve(import.meta.dirname, '../../..');
@@ -641,7 +642,62 @@ async function main(): Promise<void> {
     }
     await rm(join(forgeRoot, projectModelLoaded.workDir), { recursive: true, force: true });
 
-    // 12. Версия модели прежней раскладки: записывается проверкой прямо
+    // 12. Commit Модели проекта: дерево с правками — снятый Атрибут, новая
+    //     Сущность, снятая модель — фиксируется в файлах рабочего каталога;
+    //     модуль после commit проходит Сверку 1, «Получить модели» называет
+    //     изменённый и удалённый файлы, «Получить изменения» — записи действий;
+    //     сумма манифеста в S3 прежняя; рабочий каталог убирает вызвавший.
+    const commitLoaded = await loader.load({ project: PROJECT });
+    let commitTree = commitLoaded.projectModel;
+    const firstModelPath = `forge/${MODEL}`;
+    const removedAttribute = commitTree.remove(`forge/${MODEL}/Order/status`);
+    if (!removedAttribute.ok) {
+      fail(`снятие Атрибута учебной модели отказало: ${JSON.stringify(removedAttribute.violations)}`);
+    }
+    commitTree = removedAttribute.projectModel;
+    const addedEntity = commitTree.add(`forge/${SECOND_MODEL}`, { kind: 'entity', name: 'Comment' });
+    if (!addedEntity.ok) {
+      fail(`добавление Сущности учебной модели отказало: ${JSON.stringify(addedEntity.violations)}`);
+    }
+    commitTree = addedEntity.projectModel;
+    const removedModel = commitTree.remove(firstModelPath);
+    if (!removedModel.ok) {
+      fail(`снятие модели учебного проекта отказало: ${JSON.stringify(removedModel.violations)}`);
+    }
+    commitTree = removedModel.projectModel;
+    const commitWorkAbs = join(forgeRoot, commitLoaded.workDir);
+    const committed = await commitProjectModel({ projectModel: commitTree, projectDir: commitWorkAbs });
+    if (committed.status !== 'committed') {
+      fail(`commit Модели проекта отказал: ${JSON.stringify(committed.refusals)}`);
+    }
+    const firstCatalogFile = 'proto/forge/working_check/v1/working_check.proto';
+    const secondCatalogFile = 'proto/forge/working_check_second/v1/working_check_second.proto';
+    if (!committed.updated.some((file) => file.path === secondCatalogFile)) {
+      fail(`«Получить модели» не называет изменённый файл: ${JSON.stringify(committed.updated.map((file) => file.path))}`);
+    }
+    if (!committed.deleted.some((file) => file.path === firstCatalogFile)) {
+      fail(`«Получить модели» не называет удалённый файл: ${JSON.stringify(committed.deleted.map((file) => file.path))}`);
+    }
+    for (const [path, action] of [
+      [`forge/${MODEL}/Order/status`, 'удалено'],
+      [`forge/${SECOND_MODEL}/Comment`, 'добавлено'],
+      [firstModelPath, 'удалено'],
+    ] as const) {
+      if (!committed.changes.some((entry) => entry.path === path && entry.action === action)) {
+        fail(`«Получить изменения» не несёт запись ${action} ${path}`);
+      }
+    }
+    const checkAfterCommit = await run('src/data-model/data-modeling/cli.ts', [commitWorkAbs, 'check']);
+    if (checkAfterCommit.code !== 0) {
+      fail(`Сверка 1 модуля после commit дала код ${checkAfterCommit.code}: ${checkAfterCommit.stderr}`);
+    }
+    const manifestAfterCommit = await s3.getObject(`${PROJECT_ROOT}/manifest.json`);
+    if (manifestAfterCommit === null || sha256(manifestAfterCommit) !== thirdRead.manifestSha256) {
+      fail('сумма манифеста в S3 изменилась после commit Модели проекта');
+    }
+    await rm(join(forgeRoot, commitLoaded.workDir), { recursive: true, force: true });
+
+    // 13. Версия модели прежней раскладки: записывается проверкой прямо
     //     в прежнем виде — под адресом модели своего проекта, без манифеста
     //     в корне адреса проекта, — и открытием не читается: модель
     //     открывается как новое Изменение модели, прежние объекты не тронуты.
@@ -676,7 +732,7 @@ async function main(): Promise<void> {
     }
     await versioning(['clean', '--work', formerNew.workDir]);
 
-    // 13. Уборка S3: учебный проект удаляется целиком по известным ключам —
+    // 14. Уборка S3: учебный проект удаляется целиком по известным ключам —
     //     файлы по путям манифестов, включая дерево Liquibase; упаковка
     //     и правило lifecycle остаются — их ставит подготовка.
     createdObjects.push(`${PROJECT_ROOT}/manifest.json`);
@@ -717,7 +773,7 @@ async function main(): Promise<void> {
   }
 
   console.log(
-    'Проверка «рабочая» Версионирования пройдена: подготовка поставила правило lifecycle черновиков и упаковку под суммой описания kit.json; учебная модель сформирована командами — пространство имён из записи рабочего каталога; черновик записан в S3 с тегом forge-kind=draft; Версии модели проекта опубликованы раскладкой 5 — манифест в корне адреса проекта, дерево Liquibase одним деревом и накатывается на пустую базу, индексы в opensearch/v1/, модуль в model/ без папки версии, model/latest.json нет; второе Изменение перезаписало корневой changelog и Index JSON, changeset в одном экземпляре, комплект по манифесту равен экспорту, прежняя ссылка разошлась суммой манифеста; вторая модель проекта открыта видом «изменённое» и опубликована — манифест один, пакеты обеих моделей в model/, changeset обеих моделей в одном дереве, комплект равен экспорту; публикация против устаревшей базовой суммы отказала; Модель проекта загружена по имени проекта — обе модели учебного проекта с их Сущностями и Атрибутами, файлы рабочего каталога байт в байт равны опубликованным, сумма манифеста в S3 прежняя, неопубликованный проект отказан с адресом, рабочий каталог убран; модель прежней раскладки открытием не читается; созданное удалено.',
+    'Проверка «рабочая» Версионирования пройдена: подготовка поставила правило lifecycle черновиков и упаковку под суммой описания kit.json; учебная модель сформирована командами — пространство имён из записи рабочего каталога; черновик записан в S3 с тегом forge-kind=draft; Версии модели проекта опубликованы раскладкой 5 — манифест в корне адреса проекта, дерево Liquibase одним деревом и накатывается на пустую базу, индексы в opensearch/v1/, модуль в model/ без папки версии, model/latest.json нет; второе Изменение перезаписало корневой changelog и Index JSON, changeset в одном экземпляре, комплект по манифесту равен экспорту, прежняя ссылка разошлась суммой манифеста; вторая модель проекта открыта видом «изменённое» и опубликована — манифест один, пакеты обеих моделей в model/, changeset обеих моделей в одном дереве, комплект равен экспорту; публикация против устаревшей базовой суммы отказала; Модель проекта загружена по имени проекта — обе модели учебного проекта с их Сущностями и Атрибутами, файлы рабочего каталога байт в байт равны опубликованным, сумма манифеста в S3 прежняя, неопубликованный проект отказан с адресом, рабочий каталог убран; commit Модели проекта с правками — снятый Атрибут, новая Сущность, снятая модель — записан в рабочем каталоге: модуль после commit проходит Сверку 1, «Получить модели» называет изменённый и удалённый файлы, «Получить изменения» — записи действий, сумма манифеста прежняя, рабочий каталог убран; модель прежней раскладки открытием не читается; созданное удалено.',
   );
 }
 
