@@ -34,15 +34,22 @@ export {
   isUpperSnakeCase,
   ModuleNamespace,
 } from './domain/names.ts';
+export { parseCommonTypeDesignation } from './domain/type-designation.ts';
 export type {
   ProjectNode,
   ProjectNodeKind,
+  ProjectNodeState,
   ProjectModel,
   ModelNode,
   EntityNode,
   AttributeNode,
   EnumNode,
   EnumValueNode,
+  ProjectModelActionInput,
+  AttributeChangeInput,
+  ProjectModelActionViolation,
+  ProjectModelActionResult,
+  ProjectModelChange,
 } from './domain/project-model.ts';
 export {
   buildProjectModel,

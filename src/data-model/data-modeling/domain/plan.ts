@@ -19,10 +19,9 @@ import {
   isReservedTypeName,
   isSnakeCase,
   isUpperSnakeCase,
+  parseCommonTypeDesignation,
 } from '../../index.ts';
 import type { ModuleNamespace } from '../../index.ts';
-
-const SCALARS = new Set(['string', 'int32', 'int64', 'float', 'double', 'bool', 'bytes']);
 
 export interface AddEntityPlan {
   readonly kind: 'add-entity';
@@ -284,8 +283,9 @@ function findEnum(file: SourceFile, enumName: string): SourceEnum | undefined {
 }
 
 /**
- * Разбирает обозначение типа Атрибута: скаляр словаря, Timestamp, Date,
- * имя существующего перечисления или Сущности (ссылка). Тип сообщения другого
+ * Разбирает обозначение типа Атрибута: общая часть — скаляр словаря,
+ * Timestamp, Date — функцией корня; именованные типы — существующее
+ * перечисление или Сущность (ссылка) — по черновику. Тип сообщения другого
  * пакета — нарушение: короткие имена разрешаются только внутри одного пакета.
  */
 function parseTypeDesignation(
@@ -295,14 +295,9 @@ function parseTypeDesignation(
   entityFile: SourceFile,
   violations: string[],
 ): AttributeType | undefined {
-  if (SCALARS.has(designation)) {
-    return { kind: 'scalar', scalar: designation as 'string' };
-  }
-  if (designation === 'Timestamp') {
-    return { kind: 'timestamp' };
-  }
-  if (designation === 'Date') {
-    return { kind: 'date' };
+  const common = parseCommonTypeDesignation(designation);
+  if (common !== null) {
+    return common;
   }
 
   const domainEnum = model.enums.find((candidate) => candidate.name === designation);
