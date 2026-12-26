@@ -1,6 +1,7 @@
 // Публичный вход контекста-владельца Модели данных: типы модели, источника
-// и нарушения, правила формата, порты чтения и фабрики читателей. Импорт
-// внутренних файлов контекста из другого контекста запрещён — только отсюда.
+// и нарушения, правила формата, правила имён и пространство имён модуля,
+// порты чтения и фабрики читателей. Импорт внутренних файлов контекста
+// из другого контекста запрещён — только отсюда.
 
 export type {
   ScalarType,
@@ -23,6 +24,32 @@ export { compareViolations } from './domain/violation.ts';
 export { buildModel } from './domain/rules.ts';
 export type { BuildModelResult } from './domain/rules.ts';
 export { toSnakeCase } from './domain/naming.ts';
+export {
+  RESERVED_TYPE_NAMES,
+  enumValuePrefix,
+  isPackageName,
+  isPascalCase,
+  isReservedTypeName,
+  isSnakeCase,
+  isUpperSnakeCase,
+  ModuleNamespace,
+} from './domain/names.ts';
+export type {
+  ProjectNode,
+  ProjectNodeKind,
+  ProjectModel,
+  ModelNode,
+  EntityNode,
+  AttributeNode,
+  EnumNode,
+  EnumValueNode,
+} from './domain/project-model.ts';
+export {
+  buildProjectModel,
+  findProjectNode,
+  walkProjectNode,
+} from './domain/project-model.ts';
+export type { BuildProjectModelResult } from './domain/project-model.ts';
 export type {
   ModelReader,
   ModelReadResult,

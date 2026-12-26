@@ -13,7 +13,7 @@ import {
   isSnakeCase,
   isUpperSnakeCase,
   ModuleNamespace,
-} from '../../../src/data-model/data-modeling/domain/names.ts';
+} from '../../../src/data-model/index.ts';
 import {
   planAddAttribute,
   planAddEntity,

@@ -1,10 +1,12 @@
-// Правила имён черновика: Сущность и перечисление — PascalCase, Атрибут —
+// Правила имён Модели данных: Сущность и перечисление — PascalCase, Атрибут —
 // snake_case, значение перечисления — верхний регистр через подчёркивание,
 // без префикса перечисления; пакет — строчные сегменты через точку.
 // Пространство имён модуля выводится из проекта и модели записи рабочего
-// каталога. Обозначения Timestamp и Date заняты типами словаря (D2).
+// каталога; обратный разбор пакета возвращает имена — дереву Модели проекта
+// нужен разбор пакетов модуля. Обозначения Timestamp и Date заняты типами
+// словаря (D2).
 
-import { toSnakeCase } from '../../index.ts';
+import { toSnakeCase } from './naming.ts';
 
 const PASCAL_CASE = /^[A-Z][A-Za-z0-9]*$/;
 const SNAKE_CASE = /^[a-z][a-z0-9]*(_[a-z0-9]+)*$/;
@@ -77,5 +79,22 @@ export class ModuleNamespace {
       `${segments[0]}.${segments[1]}.v1`,
       `proto/${segments[0]}/${segments[1]}/v1/${segments[1]}.proto`,
     );
+  }
+
+  /** Обратный разбор пакета модуля: `<проект>.<модель>.v1` — подчёркивания
+   *  сегментов возвращаются дефисами имён, как их задаёт from. Пакет иного
+   *  вида — не три сегмента, не v1, сегмент вне правила — null. */
+  static parsePackage(packageName: string): { readonly project: string; readonly model: string } | null {
+    const segments = packageName.split('.');
+    if (segments.length !== 3 || segments[2] !== 'v1') {
+      return null;
+    }
+    if (!segments.slice(0, 2).every((segment) => PACKAGE_SEGMENT.test(segment))) {
+      return null;
+    }
+    return {
+      project: segments[0].replace(/_/g, '-'),
+      model: segments[1].replace(/_/g, '-'),
+    };
   }
 }

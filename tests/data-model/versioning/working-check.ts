@@ -14,10 +14,14 @@
 // доставляется — сумма манифеста разошлась. Вторая модель проекта открыта
 // видом «изменённое» и опубликована: манифест один, пакеты обеих моделей
 // в model/, changeset обеих моделей в одном дереве, комплект равен экспорту.
-// Публикация против устаревшей базовой суммы отказывает; модель прежней
-// раскладки открытием не читается; созданное убирается — и рабочие каталоги,
-// и объекты учебной модели в S3. При недоступном MinIO проверка завершается
-// ошибкой с именем службы.
+// Публикация против устаревшей базовой суммы отказывает; Модель проекта
+// загружается по имени проекта из опубликованной Версии модели: обе модели
+// учебного проекта с их Сущностями и Атрибутами, файлы рабочего каталога
+// байт в байт равны опубликованным, сумма манифеста в S3 прежняя,
+// неопубликованный проект — отказ с адресом, рабочий каталог убран; модель
+// прежней раскладки открытием не читается; созданное убирается — и рабочие
+// каталоги, и объекты учебной модели в S3. При недоступном MinIO проверка
+// завершается ошибкой с именем службы.
 
 import { spawn } from 'node:child_process';
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
@@ -27,7 +31,7 @@ import { EnvironmentError } from '../../../src/data-model/shared/index.ts';
 import { S3Client } from '../../../src/data-model/versioning/infrastructure/s3-client.ts';
 import { amzTimestamp, signS3Request } from '../../../src/data-model/versioning/infrastructure/s3-signature.ts';
 import { readS3Environment } from '../../../src/data-model/versioning/infrastructure/s3-environment.ts';
-import { kitPathOf, ModelAddress } from '../../../src/data-model/versioning/index.ts';
+import { kitPathOf, createProjectModelLoader, ModelAddress } from '../../../src/data-model/versioning/index.ts';
 import { dropDatabase, recreateDatabase, requireSecrets, runLiquibaseUpdate } from '../../support/apply-training-project.ts';
 
 const forgeRoot = resolve(import.meta.dirname, '../../..');
@@ -583,7 +587,61 @@ async function main(): Promise<void> {
 
     await versioning(['clean', '--work', secondOpen.workDir]);
 
-    // 11. Версия модели прежней раскладки: записывается проверкой прямо
+    // 11. Модель проекта: внутренний вызов по имени проекта собирает дерево
+    //     из опубликованной Версии модели — обе модели учебного проекта
+    //     с их Сущностями и Атрибутами; файлы рабочего каталога байт в байт
+    //     равны опубликованным; сумма манифеста в S3 прежняя; неопубликованный
+    //     проект — отказ с адресом; рабочий каталог убирает вызвавший.
+    const loader = createProjectModelLoader(process.env);
+    const projectModelLoaded = await loader.load({ project: PROJECT });
+    const projectTree = projectModelLoaded.projectModel;
+    const treeModels = projectTree.models.map((model) => model.name).sort();
+    if (treeModels.join(',') !== [MODEL, SECOND_MODEL].sort().join(',')) {
+      fail(`Модель проекта называет не обе модели учебного проекта: ${treeModels.join(', ')}`);
+    }
+    if (projectTree.manifestSha256 !== thirdRead.manifestSha256) {
+      fail('сумма манифеста дерева разошлась с манифестом в корне адреса проекта');
+    }
+    for (const entity of [MODEL, SECOND_MODEL]) {
+      if (!projectTree.walk().some((node) => node.kind === 'entity' && node.parent !== null && node.parent.name === entity)) {
+        fail(`в дереве Модели проекта нет Сущностей модели ${entity}`);
+      }
+    }
+    for (const attributePath of [
+      `forge/${MODEL}/Order/status`,
+      `forge/${MODEL}/Shipment/address`,
+      `forge/${SECOND_MODEL}/Review/text`,
+    ]) {
+      const node = projectTree.find(attributePath);
+      if (node === null || node.kind !== 'attribute') {
+        fail(`в дереве Модели проекта нет Атрибута учебной модели: ${attributePath}`);
+      }
+    }
+    for (const entry of manifest3.files) {
+      if (!entry.path.startsWith(`${PROJECT_ROOT}/model/`)) continue;
+      const onDisk = await readFile(join(forgeRoot, projectModelLoaded.workDir, entry.path.slice(`${PROJECT_ROOT}/model/`.length)));
+      const bytes = await s3.getObject(entry.path);
+      if (bytes === null || !onDisk.equals(bytes)) {
+        fail(`файл рабочего каталога Модели проекта отличается от опубликованного: ${entry.path}`);
+      }
+    }
+    const manifestAfterLoad = await s3.getObject(`${PROJECT_ROOT}/manifest.json`);
+    if (manifestAfterLoad === null || sha256(manifestAfterLoad) !== thirdRead.manifestSha256) {
+      fail('сумма манифеста в S3 изменилась после загрузки Модели проекта');
+    }
+    const missingProject = 'forge-project-model-missing';
+    try {
+      await loader.load({ project: missingProject });
+      fail('загрузка неопубликованного проекта прошла — ожидался отказ');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!message.includes(missingProject) || !message.includes(`models/${missingProject}`)) {
+        fail(`отказ неопубликованного проекта не называет проект и адрес: ${message}`);
+      }
+    }
+    await rm(join(forgeRoot, projectModelLoaded.workDir), { recursive: true, force: true });
+
+    // 12. Версия модели прежней раскладки: записывается проверкой прямо
     //     в прежнем виде — под адресом модели своего проекта, без манифеста
     //     в корне адреса проекта, — и открытием не читается: модель
     //     открывается как новое Изменение модели, прежние объекты не тронуты.
@@ -618,7 +676,7 @@ async function main(): Promise<void> {
     }
     await versioning(['clean', '--work', formerNew.workDir]);
 
-    // 12. Уборка S3: учебный проект удаляется целиком по известным ключам —
+    // 13. Уборка S3: учебный проект удаляется целиком по известным ключам —
     //     файлы по путям манифестов, включая дерево Liquibase; упаковка
     //     и правило lifecycle остаются — их ставит подготовка.
     createdObjects.push(`${PROJECT_ROOT}/manifest.json`);
@@ -659,7 +717,7 @@ async function main(): Promise<void> {
   }
 
   console.log(
-    'Проверка «рабочая» Версионирования пройдена: подготовка поставила правило lifecycle черновиков и упаковку под суммой описания kit.json; учебная модель сформирована командами — пространство имён из записи рабочего каталога; черновик записан в S3 с тегом forge-kind=draft; Версии модели проекта опубликованы раскладкой 5 — манифест в корне адреса проекта, дерево Liquibase одним деревом и накатывается на пустую базу, индексы в opensearch/v1/, модуль в model/ без папки версии, model/latest.json нет; второе Изменение перезаписало корневой changelog и Index JSON, changeset в одном экземпляре, комплект по манифесту равен экспорту, прежняя ссылка разошлась суммой манифеста; вторая модель проекта открыта видом «изменённое» и опубликована — манифест один, пакеты обеих моделей в model/, changeset обеих моделей в одном дереве, комплект равен экспорту; публикация против устаревшей базовой суммы отказала; модель прежней раскладки открытием не читается; созданное удалено.',
+    'Проверка «рабочая» Версионирования пройдена: подготовка поставила правило lifecycle черновиков и упаковку под суммой описания kit.json; учебная модель сформирована командами — пространство имён из записи рабочего каталога; черновик записан в S3 с тегом forge-kind=draft; Версии модели проекта опубликованы раскладкой 5 — манифест в корне адреса проекта, дерево Liquibase одним деревом и накатывается на пустую базу, индексы в opensearch/v1/, модуль в model/ без папки версии, model/latest.json нет; второе Изменение перезаписало корневой changelog и Index JSON, changeset в одном экземпляре, комплект по манифесту равен экспорту, прежняя ссылка разошлась суммой манифеста; вторая модель проекта открыта видом «изменённое» и опубликована — манифест один, пакеты обеих моделей в model/, changeset обеих моделей в одном дереве, комплект равен экспорту; публикация против устаревшей базовой суммы отказала; Модель проекта загружена по имени проекта — обе модели учебного проекта с их Сущностями и Атрибутами, файлы рабочего каталога байт в байт равны опубликованным, сумма манифеста в S3 прежняя, неопубликованный проект отказан с адресом, рабочий каталог убран; модель прежней раскладки открытием не читается; созданное удалено.',
   );
 }
 

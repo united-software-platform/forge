@@ -19,8 +19,8 @@ import {
   isReservedTypeName,
   isSnakeCase,
   isUpperSnakeCase,
-} from './names.ts';
-import type { ModuleNamespace } from './names.ts';
+} from '../../index.ts';
+import type { ModuleNamespace } from '../../index.ts';
 
 const SCALARS = new Set(['string', 'int32', 'int64', 'float', 'double', 'bool', 'bytes']);
 
